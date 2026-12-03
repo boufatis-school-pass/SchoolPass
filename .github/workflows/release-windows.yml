@@ -1,25 +1,91 @@
-name: Build and test SchoolPass Windows installer
+name: SchoolPass quality checks and Windows release
 
 on:
   push:
     branches:
       - main
+    paths:
+      - 'app.py'
+      - 'schoolpass_core.py'
+      - 'requirements*.txt'
+      - 'tests/**'
+      - '*preflight*.py'
+      - 'audit_arabic_text.py'
+      - 'build_windows.ps1'
+      - 'build_installer_only.*'
+      - 'SchoolPass_Setup.iss'
+      - '.github/workflows/**'
     tags:
       - 'v*'
   pull_request:
     branches:
       - main
+    paths:
+      - 'app.py'
+      - 'schoolpass_core.py'
+      - 'requirements*.txt'
+      - 'tests/**'
+      - '*preflight*.py'
+      - 'audit_arabic_text.py'
+      - 'build_windows.ps1'
+      - 'build_installer_only.*'
+      - 'SchoolPass_Setup.iss'
+      - '.github/workflows/**'
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: schoolpass-${{ github.ref }}-${{ github.run_id }}
-  cancel-in-progress: false
+  group: schoolpass-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  build-windows:
+  tests:
+    name: Focused tests
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/'))
     runs-on: windows-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          architecture: 'x64'
+
+      - name: Install test dependencies
+        shell: powershell
+        run: |
+          python -m pip install --disable-pip-version-check -r requirements_dev.txt
+          if ($LASTEXITCODE -ne 0) { throw "Dependency installation failed" }
+
+      - name: Audit Arabic text and release metadata
+        shell: powershell
+        run: |
+          python audit_arabic_text.py
+          if ($LASTEXITCODE -ne 0) { throw "Arabic text audit failed" }
+          python release_preflight.py
+          if ($LASTEXITCODE -ne 0) { throw "Release preflight failed" }
+          python preflight.py
+          if ($LASTEXITCODE -ne 0) { throw "Preflight failed" }
+
+      - name: Compile and run regression tests
+        shell: powershell
+        run: |
+          python -m compileall -q app.py schoolpass_core.py
+          if ($LASTEXITCODE -ne 0) { throw "Python compilation failed" }
+          python -m pytest -q
+          if ($LASTEXITCODE -ne 0) { throw "Regression tests failed" }
+
+  build-windows:
+    name: Build Windows installer on demand
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: tests
+    runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
@@ -37,27 +103,26 @@ jobs:
       - name: Install Python build dependencies
         shell: powershell
         run: |
-          python -m pip install --upgrade pip
-          if ($LASTEXITCODE -ne 0) { throw "pip upgrade failed" }
-          python -m pip install -r requirements_dev.txt
+          python -m pip install --disable-pip-version-check -r requirements_dev.txt
           if ($LASTEXITCODE -ne 0) { throw "Dependency installation failed" }
 
       - name: Build and test installer
         shell: powershell
-        run: .\build_windows.ps1
+        run: .\\build_windows.ps1
 
       - name: Upload Windows installer artifact
+        if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
-          name: SchoolPass-3.1.0-Windows-x64
+          name: SchoolPass-Windows-x64
           path: |
             dist/SchoolPass_Setup.exe
             dist/SchoolPass_Setup.exe.sha256
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 7
 
       - name: Publish release installer
-        if: startsWith(github.ref, 'refs/tags/')
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           name: SchoolPass ${{ github.ref_name }}
