@@ -108,7 +108,7 @@ jobs:
 
       - name: Build and test installer
         shell: powershell
-        run: .\\build_windows.ps1
+        run: .\build_windows.ps1
 
       - name: Upload Windows installer artifact
         if: github.event_name == 'workflow_dispatch'
