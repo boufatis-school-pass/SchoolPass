@@ -1214,11 +1214,34 @@ def _install_rtl_widget_adapters():
             return created_iid
 
         def item(self, item, option=None, **kwargs):
+            key = str(item)
             if 'values' in kwargs:
                 logical_values = kwargs['values']
                 self._schoolpass_save_logical_values(item, logical_values)
                 kwargs['values'] = tuple(rtl_display(v) if isinstance(v, str) else v for v in logical_values)
-            return super().item(item, option, **kwargs)
+                return super().item(item, option, **kwargs)
+
+            result = super().item(item, option)
+            # Keep Tk's visible cell values shaped, but make programmatic reads
+            # return the original logical text just like Treeview.set(). This
+            # prevents Arabic presentation forms from leaking into search,
+            # sorting, copy/export and record-edit workflows.
+            logical_row = self._schoolpass_logical_rows.get(key)
+            if not logical_row:
+                return result
+            if option == 'values':
+                return tuple(
+                    logical_row.get(str(column), value)
+                    for column, value in zip(self._schoolpass_tree_columns, result or ())
+                )
+            if option is None and isinstance(result, dict) and 'values' in result:
+                result = dict(result)
+                displayed = tuple(result.get('values') or ())
+                result['values'] = tuple(
+                    logical_row.get(str(column), value)
+                    for column, value in zip(self._schoolpass_tree_columns, displayed)
+                )
+            return result
 
         def set(self, item, column=None, value=_TREE_VALUE_UNSET):
             key = str(item)
