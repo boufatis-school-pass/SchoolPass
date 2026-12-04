@@ -1,4 +1,6 @@
-﻿$ErrorActionPreference = 'Stop'
+﻿param([switch]$SkipTests)
+
+$ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -76,8 +78,12 @@ try {
     Invoke-NativeChecked $Python @((Join-Path $Root 'preflight.py')) 'فشل الفحص المسبق للمكتبات والخط العربي.'
     Invoke-NativeChecked $Python @('-m','compileall','-q',(Join-Path $Root 'app.py'),(Join-Path $Root 'schoolpass_core.py')) 'فشل فحص صياغة Python.'
 
-    Say 'تشغيل اختبارات الانحدار'
-    Invoke-NativeChecked $Python @('-m','pytest','-q') 'فشل اختبار واحد أو أكثر؛ أوقفنا بناء نسخة التثبيت.'
+    if (-not $SkipTests) {
+        Say 'تشغيل اختبارات الانحدار'
+        Invoke-NativeChecked $Python @('-m','pytest','-q') 'فشل اختبار واحد أو أكثر؛ أوقفنا بناء نسخة التثبيت.'
+    } else {
+        Say 'تم اعتماد نجاح اختبارات CI؛ نتجنب إعادة تشغيلها داخل مهمة البناء.'
+    }
 
     Say 'بناء النسخة التنفيذية'
     foreach ($folder in @('dist','build')) {
@@ -100,7 +106,8 @@ try {
     $setup = Join-Path $Root 'dist\SchoolPass_Setup.exe'
     if (-not (Test-Path $setup) -or (Get-Item $setup).Length -lt 1000000) { throw 'لم يتم العثور على مثبت Windows صالح.' }
 
-    Write-Host "`nاكتمل بناء SchoolPass 3.0.1." -ForegroundColor Green
+    $AppVersion = (Get-Content -LiteralPath (Join-Path $Root 'VERSION.txt') -Raw).Trim()
+    Write-Host "`nاكتمل بناء SchoolPass $AppVersion." -ForegroundColor Green
     Write-Host "ملف التثبيت: $setup" -ForegroundColor Green
     Write-Host 'لم يجر لمس مجلد بيانات المستخدم %LOCALAPPDATA%\SchoolPass.'
     Start-Process explorer.exe -ArgumentList (Join-Path $Root 'dist')
