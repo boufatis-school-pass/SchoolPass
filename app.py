@@ -1505,7 +1505,7 @@ class SchoolPassApp:
         try:
             if not release:
                 messagebox.showinfo('البحث عن التحديثات',
-                    f'نسختك الحالية: {APP_VERSION}\\nلا يوجد إصدار مستقر من سلسلة 3.x منشور بعد.',
+                    f'نسختك الحالية: {APP_VERSION}\\nلا يوجد إصدار مستقر من سلسلة 4.x منشور بعد.',
                     parent=self.root)
                 return
             tag = str(release.get('tag_name', '')).strip()
