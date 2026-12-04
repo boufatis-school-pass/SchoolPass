@@ -234,6 +234,8 @@ def main() -> int:
         errors.append("Arabic RTL renderer must preserve dates, times and reference numbers as LTR tokens")
     if "CREATE TABLE IF NOT EXISTS teachers" not in core:
         errors.append("Teacher directory table migration is missing")
+    if "def _backup_before_schema_upgrade(" not in core:
+        errors.append("A verified pre-migration SQLite safety backup is required")
     for marker, description in (
         ("CREATE TABLE IF NOT EXISTS guardians", "encrypted guardian directory migration"),
         ("CREATE TABLE IF NOT EXISTS student_guardians", "student-to-guardian relationship migration"),

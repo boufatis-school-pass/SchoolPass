@@ -466,7 +466,77 @@ def _migrate_absence_day_counts(conn: sqlite3.Connection, prior_version: str) ->
     return migrated
 
 
+
+def _backup_before_schema_upgrade() -> Path | None:
+    """Create a verified SQLite snapshot before any existing database is upgraded.
+
+    The snapshot uses SQLite's online-backup API (including committed WAL content).
+    If it cannot be created and checked, startup stops before schema changes begin.
+    """
+    if not DB_PATH.is_file():
+        return None
+
+    try:
+        with sqlite3.connect(str(DB_PATH), timeout=20) as probe:
+            tables = {
+                str(row[0]) for row in
+                probe.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            }
+            version = "0"
+            if "settings" in tables:
+                row = probe.execute(
+                    "SELECT setting_value FROM settings WHERE setting_key='schema_version'"
+                ).fetchone()
+                version = str(row[0]) if row else "0"
+            teacher_columns = (
+                {str(row[1]) for row in probe.execute("PRAGMA table_info(teachers)").fetchall()}
+                if "teachers" in tables else set()
+            )
+    except sqlite3.Error as exc:
+        raise RuntimeError(
+            f"تعذرت قراءة قاعدة البيانات الحالية؛ أوقفنا الترقية لحماية البيانات: {exc}"
+        ) from exc
+
+    try:
+        current_version = int(version)
+    except (TypeError, ValueError):
+        current_version = 0
+
+    canonical_teacher_columns = {
+        "full_name", "subject", "classes", "active", "created_at", "updated_at"
+    }
+    if current_version >= int(SCHEMA_VERSION) and canonical_teacher_columns.issubset(teacher_columns):
+        return None
+
+    backup_dir = DATA_DIR / "backups"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    label = f"v{current_version}" if current_version > 0 else "unknown"
+    backup = backup_dir / f"before_schema_upgrade_{label}_{stamp}.sqlite3"
+    partial = backup.with_name(backup.name + ".partial")
+    try:
+        # _copy_db uses sqlite3.Connection.backup(), so an active WAL is included consistently.
+        _copy_db(DB_PATH, partial)
+        with sqlite3.connect(str(partial), timeout=20) as snapshot:
+            integrity = snapshot.execute("PRAGMA integrity_check").fetchone()[0]
+            if integrity != "ok":
+                raise RuntimeError(f"فشل فحص نسخة ما قبل الترقية: {integrity}")
+        os.replace(partial, backup)
+        return backup
+    except Exception as exc:
+        try:
+            partial.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise RuntimeError(
+            f"تعذر إنشاء نسخة أمان قبل ترقية قاعدة البيانات؛ لم نبدأ الترحيل: {exc}"
+        ) from exc
+
+
 def init_db() -> None:
+    # A verified snapshot is mandatory before upgrading any existing schema.
+    # Fresh installations have no existing database and do not need this copy.
+    _backup_before_schema_upgrade()
     with db_connect() as conn:
         conn.executescript(_SCHEMA)
         # SchoolPass 3.1.0 used teacher_name/imported_at; 4.9.4 uses

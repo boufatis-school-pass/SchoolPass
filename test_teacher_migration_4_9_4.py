@@ -15,7 +15,7 @@ import schoolpass_core as core
 class TestLegacyTeacherSchema494(unittest.TestCase):
     def test_v8_teacher_rows_survive_in_place_and_accept_new_records(self):
         root = Path(tempfile.mkdtemp(prefix="teacher-v8-", dir=testenv.ROOT))
-        old_db, old_log = core.DB_PATH, core.LOG_PATH
+        old_data, old_db, old_log = core.DATA_DIR, core.DB_PATH, core.LOG_PATH
         db_path = root / "schoolpass.sqlite3"
         try:
             with sqlite3.connect(db_path) as conn:
@@ -38,6 +38,8 @@ class TestLegacyTeacherSchema494(unittest.TestCase):
                     ("أستاذة ثانية", "العلوم", 0, "2026-11-07 09:15:00"),
                 )
 
+            core.DATA_DIR = root
+            (root / "backups").mkdir(exist_ok=True)
             core.DB_PATH = db_path
             core.LOG_PATH = root / "schoolpass.log"
             core.init_db()
@@ -72,8 +74,17 @@ class TestLegacyTeacherSchema494(unittest.TestCase):
             self.assertEqual(len(core.list_teachers(active_only=False)), 3)
             core.check_database_integrity()
             self.assertEqual(core.setting("schema_version"), core.SCHEMA_VERSION)
+
+            safety_copies = list((root / "backups").glob("before_schema_upgrade_*.sqlite3"))
+            self.assertEqual(len(safety_copies), 1)
+            with sqlite3.connect(safety_copies[0]) as snapshot:
+                legacy_columns = {row[1] for row in snapshot.execute("PRAGMA table_info(teachers)")}
+                self.assertIn("teacher_name", legacy_columns)
+                self.assertIn("imported_at", legacy_columns)
+                self.assertNotIn("full_name", legacy_columns)
+                self.assertEqual(snapshot.execute("SELECT COUNT(*) FROM teachers").fetchone()[0], 2)
         finally:
-            core.DB_PATH, core.LOG_PATH = old_db, old_log
+            core.DATA_DIR, core.DB_PATH, core.LOG_PATH = old_data, old_db, old_log
             shutil.rmtree(root, ignore_errors=True)
 
 
