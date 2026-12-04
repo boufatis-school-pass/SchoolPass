@@ -1,9 +1,13 @@
 SchoolPass Release 4.9.4
 Version: 4.9.4
 Base: 4.9.3
-Database schema: 9 (unchanged; no data migration)
 Platform: Windows 10/11 x64
 Installer: SchoolPass_Setup.exe
-Scope: remove Cloudflare and local QR HTTP server; encode offline permit number/type/issue time/two-hour expiry in printed QR; retain local cancellation and exceptional-exit return records; remove recurring QR/cloud polling; fix duplicate dashboard clock scheduling; debounce student/teacher autocomplete and quick search; update record rows incrementally; use native ttk buttons for crisp fast response while retaining rounded inputs and form surfaces; fit dialogs to their content and screen.
-Data safety: no database schema change, no reset, and no deletion of existing pupils, guardians, teachers, users, permits, audit logs, or backups. Obsolete cloud credentials and old QR host settings are removed from application settings during startup.
-Verification: release preflight, complete regression/UI test suite, Windows Tk runtime test, QR PDF decode, installer build and GitHub Release publication must all pass. Final on-device visual and speed review on the institution's Windows computer remains required.
+Database: SQLite, schema version 9
+Database upgrade: compatible in-place upgrade from SchoolPass 3.1.0 schema version 8. The legacy teachers.teacher_name and teachers.imported_at columns are renamed to full_name and created_at; missing teacher metadata columns are added without dropping the teachers table or its rows.
+Scope: remove Cloudflare integration and the local QR HTTP server; encode permit number/type/issue timestamp/expiry in static offline QR; retain local cancellation and exceptional-exit return records; remove cloud polling; improve search responsiveness, incremental record updates, native ttk controls, and content-sized dialogs.
+Data location: %LOCALAPPDATA%\\SchoolPass\\schoolpass.sqlite3 (outside the installation directory).
+Data safety: no reset, no drop/recreate of student, teacher, guardian, user, permit, settings, audit, or backup records. Existing teacher identifiers, names, subjects, active states, and import timestamps are retained during the v8-to-v9 compatibility upgrade. The installer does not delete the local data folder.
+Network: student, guardian, permit, and audit data remain local. GitHub is contacted only when an administrator explicitly runs the optional update check; QR verification does not use a network connection.
+Verification gates: Arabic/text audit; release preflight; Python compilation; regression and UI tests including PDF QR decode and legacy teacher migration; Windows Tk runtime; installer validation; GitHub Release with SchoolPass_Setup.exe and SchoolPass_Setup.exe.sha256.
+Field acceptance: the final visual/layout check and a real A6 print on the institution's Windows computer and Canon LBP6000B must still be performed on that device.
