@@ -1,9 +1,21 @@
 # -*- coding: utf-8 -*-
 """Regression tests for Arabic display and logical data handling in Tk widgets."""
+from __future__ import annotations
+
 import tkinter as tk
 from tkinter import ttk
 
+import pytest
 import app
+
+
+def _root_or_skip():
+    try:
+        root = tk.Tk()
+        root.withdraw()
+        return root
+    except tk.TclError as exc:
+        pytest.skip(f"Tk desktop is unavailable on this Windows runner: {exc}")
 
 
 def test_arabic_display_shapes_once_and_preserves_latin_text():
@@ -15,8 +27,7 @@ def test_arabic_display_shapes_once_and_preserves_latin_text():
 
 
 def test_treeview_returns_logical_arabic_values_for_search_and_updates():
-    root = tk.Tk()
-    root.withdraw()
+    root = _root_or_skip()
     try:
         tree = ttk.Treeview(root, columns=("student", "permit"), show="headings")
         tree.heading("student", text="التلميذ")
@@ -35,8 +46,7 @@ def test_treeview_returns_logical_arabic_values_for_search_and_updates():
 
 
 def test_combobox_keeps_logical_arabic_value():
-    root = tk.Tk()
-    root.withdraw()
+    root = _root_or_skip()
     try:
         combo = ttk.Combobox(root, values=("تأخر", "عودة"), state="readonly")
         combo.set("تأخر")

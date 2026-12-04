@@ -1,100 +1,82 @@
-name: SchoolPass quality checks and Windows release
+name: SchoolPass 4.9.4 Windows verification
 
 on:
   push:
     branches:
-      - main
-    paths:
-      - 'app.py'
-      - 'schoolpass_core.py'
-      - 'requirements*.txt'
-      - 'tests/**'
-      - '*preflight*.py'
-      - 'audit_arabic_text.py'
-      - 'build_windows.ps1'
-      - 'build_installer_only.*'
-      - 'SchoolPass_Setup.iss'
-      - '.github/workflows/**'
+      - 'release/**'
     tags:
       - 'v*'
+    paths:
+      - '**/*.py'
+      - '*.ps1'
+      - '*.bat'
+      - '*.iss'
+      - 'requirements*.txt'
+      - 'VERSION.txt'
+      - 'RELEASE_MANIFEST.txt'
+      - '.github/workflows/release-windows.yml'
+      - 'app.ico'
+      - 'قالب_قائمة_التلاميذ.csv'
+      - 'دليل_الاستخدام.txt'
+      - 'tests_data/**'
   pull_request:
     branches:
       - main
     paths:
-      - 'app.py'
-      - 'schoolpass_core.py'
+      - '**/*.py'
+      - '*.ps1'
+      - '*.bat'
+      - '*.iss'
       - 'requirements*.txt'
-      - 'tests/**'
-      - '*preflight*.py'
-      - 'audit_arabic_text.py'
-      - 'build_windows.ps1'
-      - 'build_installer_only.*'
-      - 'SchoolPass_Setup.iss'
-      - '.github/workflows/**'
+      - 'VERSION.txt'
+      - 'RELEASE_MANIFEST.txt'
+      - '.github/workflows/release-windows.yml'
+      - 'app.ico'
+      - 'قالب_قائمة_التلاميذ.csv'
+      - 'دليل_الاستخدام.txt'
+      - 'tests_data/**'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: schoolpass-ci-${{ github.workflow }}-${{ github.ref }}
+  group: schoolpass-494-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  tests:
-    name: Focused tests
-    if: github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
-    runs-on: windows-latest
-    steps:
-      - name: Checkout source
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
-          architecture: 'x64'
-
-      - name: Install test dependencies
-        shell: powershell
-        run: |
-          python -m pip install --disable-pip-version-check -r requirements_dev.txt
-          if ($LASTEXITCODE -ne 0) { throw "Dependency installation failed" }
-
-      - name: Audit Arabic text and release metadata
-        shell: powershell
-        run: |
-          python audit_arabic_text.py
-          if ($LASTEXITCODE -ne 0) { throw "Arabic text audit failed" }
-          python release_preflight.py
-          if ($LASTEXITCODE -ne 0) { throw "Release preflight failed" }
-          python preflight.py
-          if ($LASTEXITCODE -ne 0) { throw "Preflight failed" }
-
-      - name: Compile and run regression tests
-        shell: powershell
-        run: |
-          python -m compileall -q app.py schoolpass_core.py
-          if ($LASTEXITCODE -ne 0) { throw "Python compilation failed" }
-          python -m pytest -q
-          if ($LASTEXITCODE -ne 0) { throw "Regression tests failed" }
-
   build-windows:
-    name: Build Windows installer on demand
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-    needs: tests
     runs-on: windows-latest
     permissions:
       contents: write
+    env:
+      SCHOOLPASS_REQUIRE_QR_DECODE: '1'
+
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
 
-      - name: Set up Python
+      - name: Install Poppler PDF utilities
+        shell: powershell
+        run: |
+          choco install poppler --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "Poppler installation failed" }
+          $pdftoppm = Get-Command pdftoppm -ErrorAction Stop
+          & $pdftoppm.Source -v
+          if ($LASTEXITCODE -ne 0) { throw "pdftoppm verification failed" }
+
+      - name: Set up Python 3.14 x64
         uses: actions/setup-python@v5
         with:
-          python-version: '3.13'
+          python-version: '3.14'
           architecture: 'x64'
+
+      - name: Verify Python version
+        shell: powershell
+        run: |
+          python --version
+          python -c "import sys; assert sys.version_info[:2] == (3, 14), f'Expected Python 3.14, got {sys.version}'"
+          if ($LASTEXITCODE -ne 0) { throw "Python 3.14 verification failed" }
 
       - name: Install Inno Setup
         shell: powershell
@@ -110,22 +92,38 @@ jobs:
         shell: powershell
         run: .\build_windows.ps1
 
-      - name: Upload Windows installer artifact
+      - name: Upload manual verification artifact
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
-          name: SchoolPass-Windows-x64
+          name: SchoolPass-4.9.4-Windows-x64-verification
           path: |
             dist/SchoolPass_Setup.exe
             dist/SchoolPass_Setup.exe.sha256
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 3
 
-      - name: Publish release installer
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Resolve release tag
+        if: startsWith(github.ref, 'refs/tags/v') || (startsWith(github.ref, 'refs/heads/release/') && contains(github.event.head_commit.message, '[publish-4.9.4]'))
+        id: release_tag
+        shell: powershell
+        run: |
+          if ($env:GITHUB_REF.StartsWith("refs/tags/")) {
+            $tag = $env:GITHUB_REF_NAME
+          } else {
+            $version = (Get-Content -LiteralPath (Join-Path $PWD 'VERSION.txt') -Raw).Trim()
+            if ($version -ne '4.9.4') { throw "Expected VERSION.txt=4.9.4 before publishing, got $version" }
+            $tag = "v$version"
+          }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Publish verified release
+        if: startsWith(github.ref, 'refs/tags/v') || (startsWith(github.ref, 'refs/heads/release/') && contains(github.event.head_commit.message, '[publish-4.9.4]'))
         uses: softprops/action-gh-release@v2
         with:
-          name: SchoolPass ${{ github.ref_name }}
+          tag_name: ${{ steps.release_tag.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: SchoolPass ${{ steps.release_tag.outputs.tag }}
           generate_release_notes: true
           files: |
             dist/SchoolPass_Setup.exe

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""SchoolPass core logic (no GUI imports): database, security, import, records, PDF, static QR, backup.
+"""SchoolPass core logic (no GUI imports): database, security, import, records, offline QR, PDF and backup.
 
 Every function that changes data takes the acting ``user_id`` and checks the role/active flag
 in the database itself, so permissions do not depend on which buttons the GUI shows.
@@ -11,6 +11,7 @@ from collections import Counter
 import csv
 import hashlib
 import hmac
+import html
 import io
 import json
 import os
@@ -23,13 +24,15 @@ from pathlib import Path
 from typing import NamedTuple
 
 APP_NAME = "SchoolPass"
-APP_VERSION = "3.1.0"
+APP_VERSION = "4.9.4"
+SERVER_PORT = 8765  # Reserved loopback port for the single-instance lock; no network listener is opened.
 SCHOOL_NAME = "ثانوية المجاهد بسجراري لخضر بوفاطيس"
 MINISTRY_NAME = "الجمهورية الجزائرية الديمقراطية الشعبية — وزارة التربية الوطنية"
-QR_VALIDITY_HOURS = 2
 AUTO_LOCK_SECONDS = 600
 RECORD_KINDS = ("late", "absence_return", "special_entry", "exit_permit", "exit_return")
 ABSENCE_CERTIFICATE_MAX_DURATION_DAYS = 2
+RECORD_VALIDITY_HOURS = 2
+TIME_LIMITED_RECORD_KINDS = frozenset({"late", "absence_return", "special_entry", "exit_return"})
 # Backward-compatible alias for integrations that referenced the earlier constant name.
 ABSENCE_CERTIFICATE_MAX_DATE_DIFFERENCE = ABSENCE_CERTIFICATE_MAX_DURATION_DAYS
 
@@ -162,18 +165,14 @@ class _ClosingConnection(sqlite3.Connection):
 
 
 def db_connect() -> sqlite3.Connection:
-    """Open a responsive WAL connection without renegotiating journal mode on every query."""
     conn = sqlite3.connect(DB_PATH, timeout=15, factory=_ClosingConnection)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
-    conn.execute("PRAGMA busy_timeout=15000")
-    # NORMAL is safe with WAL: committed transactions remain consistent while
-    # avoiding an unnecessary full sync on every small administrative write.
-    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("PRAGMA journal_mode=WAL")
     return conn
 
 
-SCHEMA_VERSION = "8"
+SCHEMA_VERSION = "9"
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -201,14 +200,54 @@ CREATE TABLE IF NOT EXISTS students (
     active INTEGER NOT NULL DEFAULT 1,
     imported_at TEXT NOT NULL
 );
+-- Guardian identity is encrypted with Windows DPAPI; the HMAC is used only for duplicate detection.
+CREATE TABLE IF NOT EXISTS guardians (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    full_name TEXT NOT NULL,
+    national_id_enc TEXT NOT NULL,
+    national_id_hash TEXT NOT NULL UNIQUE,
+    national_id_last4 TEXT NOT NULL,
+    national_id_length INTEGER NOT NULL,
+    phone TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    created_by INTEGER,
+    updated_by INTEGER,
+    FOREIGN KEY(created_by) REFERENCES users(id),
+    FOREIGN KEY(updated_by) REFERENCES users(id)
+);
+CREATE TABLE IF NOT EXISTS student_guardians (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_id INTEGER NOT NULL,
+    guardian_id INTEGER NOT NULL,
+    relationship TEXT NOT NULL CHECK(relationship IN ('الأب','الأم','الوصي بالكفالة','أخرى')),
+    relationship_other TEXT NOT NULL DEFAULT '',
+    is_primary INTEGER NOT NULL DEFAULT 0 CHECK(is_primary IN (0,1)),
+    created_at TEXT NOT NULL,
+    created_by INTEGER,
+    UNIQUE(student_id, guardian_id),
+    FOREIGN KEY(student_id) REFERENCES students(id),
+    FOREIGN KEY(guardian_id) REFERENCES guardians(id),
+    FOREIGN KEY(created_by) REFERENCES users(id)
+);
+CREATE INDEX IF NOT EXISTS idx_student_guardians_student ON student_guardians(student_id, is_primary DESC);
+CREATE INDEX IF NOT EXISTS idx_student_guardians_guardian ON student_guardians(guardian_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_student_guardians_one_primary
+    ON student_guardians(student_id) WHERE is_primary=1;
 CREATE TABLE IF NOT EXISTS teachers (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    teacher_name TEXT NOT NULL COLLATE NOCASE,
-    subject TEXT NOT NULL DEFAULT '' COLLATE NOCASE,
+    full_name TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    classes TEXT NOT NULL DEFAULT '',
     active INTEGER NOT NULL DEFAULT 1,
-    imported_at TEXT NOT NULL,
-    UNIQUE(teacher_name, subject)
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    created_by INTEGER,
+    updated_by INTEGER,
+    FOREIGN KEY(created_by) REFERENCES users(id),
+    FOREIGN KEY(updated_by) REFERENCES users(id)
 );
+-- Teacher indexes are created after the in-place legacy-schema repair in init_db().
 CREATE TABLE IF NOT EXISTS records (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     record_no TEXT NOT NULL UNIQUE,
@@ -230,6 +269,8 @@ CREATE TABLE IF NOT EXISTS records (
     returned_at TEXT DEFAULT '',
     returned_by INTEGER,
     printed_count INTEGER NOT NULL DEFAULT 0,
+    exit_executed_at TEXT NOT NULL DEFAULT '',
+    exit_executed_by INTEGER,
     FOREIGN KEY(user_id) REFERENCES users(id),
     FOREIGN KEY(related_record_id) REFERENCES records(id),
     FOREIGN KEY(cancelled_by) REFERENCES users(id),
@@ -245,6 +286,19 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     description TEXT NOT NULL DEFAULT '',
     FOREIGN KEY(user_id) REFERENCES users(id)
 );
+CREATE TABLE IF NOT EXISTS student_notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_key TEXT NOT NULL,
+    note TEXT NOT NULL CHECK(length(trim(note)) BETWEEN 1 AND 500),
+    created_at TEXT NOT NULL,
+    user_id INTEGER,
+    FOREIGN KEY(user_id) REFERENCES users(id)
+);
+CREATE INDEX IF NOT EXISTS idx_student_notes_key_time ON student_notes(student_key, created_at DESC);
+CREATE TRIGGER IF NOT EXISTS trg_student_notes_no_update BEFORE UPDATE ON student_notes
+BEGIN SELECT RAISE(ABORT, 'append-only student notes'); END;
+CREATE TRIGGER IF NOT EXISTS trg_student_notes_no_delete BEFORE DELETE ON student_notes
+BEGIN SELECT RAISE(ABORT, 'append-only student notes'); END;
 CREATE TABLE IF NOT EXISTS settings (
     setting_key TEXT PRIMARY KEY,
     setting_value TEXT NOT NULL
@@ -274,54 +328,108 @@ CREATE TRIGGER IF NOT EXISTS trg_audit_no_update BEFORE UPDATE ON audit_logs
 BEGIN SELECT RAISE(ABORT, 'audit log is append-only'); END;
 """
 
-def _ensure_teacher_schema(conn: sqlite3.Connection) -> None:
-    """Repair older local teacher tables in place without discarding teacher data.
 
-    Earlier builds may have created a teachers table with a different name column
-    (for example name/teacher) or without the newer metadata columns. This repair
-    is intentionally structural and idempotent; it runs even if a stale schema
-    version marker incorrectly claims the database is already current.
-    """
+
+def _ensure_teacher_schema(conn: sqlite3.Connection) -> None:
+    """Upgrade legacy teacher columns in place; never discard existing teacher rows."""
     conn.execute("""CREATE TABLE IF NOT EXISTS teachers (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
-        teacher_name TEXT NOT NULL DEFAULT '',
+        full_name TEXT NOT NULL DEFAULT '',
         subject TEXT NOT NULL DEFAULT '',
+        classes TEXT NOT NULL DEFAULT '',
         active INTEGER NOT NULL DEFAULT 1,
-        imported_at TEXT NOT NULL DEFAULT ''
+        created_at TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL DEFAULT '',
+        created_by INTEGER,
+        updated_by INTEGER
     )""")
-    info = conn.execute("PRAGMA table_info(teachers)").fetchall()
-    columns = {str(row[1]).casefold(): str(row[1]) for row in info}
 
-    if "id" not in columns:
-        conn.execute("ALTER TABLE teachers ADD COLUMN id INTEGER")
-        conn.execute("UPDATE teachers SET id=rowid WHERE id IS NULL")
-        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_teachers_id ON teachers(id)")
-        columns["id"] = "id"
+    def columns() -> dict[str, str]:
+        return {str(row[1]).casefold(): str(row[1])
+                for row in conn.execute("PRAGMA table_info(teachers)").fetchall()}
 
-    if "teacher_name" not in columns:
-        conn.execute("ALTER TABLE teachers ADD COLUMN teacher_name TEXT NOT NULL DEFAULT ''")
-        source = next((columns[key] for key in (
-            "name", "full_name", "teacher", "teachername", "nom", "nom_enseignant",
-            "اسم الأستاذ", "اسم_الأستاذ"
-        ) if key in columns), None)
+    def quote(identifier: str) -> str:
+        return '"' + identifier.replace('"', '""') + '"'
+
+    def ensure_column(target: str, aliases: tuple[str, ...], declaration: str) -> None:
+        current = columns()
+        if target.casefold() in current:
+            return
+        source = next((current[name.casefold()] for name in aliases if name.casefold() in current), None)
         if source:
-            conn.execute(f'UPDATE teachers SET teacher_name=TRIM(COALESCE("{source}", ""))')
-        columns["teacher_name"] = "teacher_name"
+            # Renaming retains the original values, NOT NULL constraint and indexes.
+            conn.execute(f"ALTER TABLE teachers RENAME COLUMN {quote(source)} TO {quote(target)}")
+        else:
+            conn.execute(f"ALTER TABLE teachers ADD COLUMN {declaration}")
 
-    if "subject" not in columns:
-        conn.execute("ALTER TABLE teachers ADD COLUMN subject TEXT NOT NULL DEFAULT ''")
-        source = next((columns[key] for key in ("matiere", "discipline", "المادة") if key in columns), None)
-        if source:
-            conn.execute(f'UPDATE teachers SET subject=TRIM(COALESCE("{source}", ""))')
-        columns["subject"] = "subject"
+    ensure_column("id", (), "id INTEGER")
+    conn.execute("UPDATE teachers SET id=rowid WHERE id IS NULL")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_teachers_id ON teachers(id)")
 
-    if "active" not in columns:
-        conn.execute("ALTER TABLE teachers ADD COLUMN active INTEGER NOT NULL DEFAULT 1")
-    if "imported_at" not in columns:
-        conn.execute("ALTER TABLE teachers ADD COLUMN imported_at TEXT NOT NULL DEFAULT ''")
+    ensure_column("full_name", ("teacher_name", "name", "teacher", "teachername",
+                                "nom", "nom_enseignant", "اسم الأستاذ", "اسم_الأستاذ"),
+                  "full_name TEXT NOT NULL DEFAULT ''")
+    ensure_column("subject", ("matiere", "discipline", "المادة"),
+                  "subject TEXT NOT NULL DEFAULT ''")
+    ensure_column("created_at", ("imported_at", "created", "date_import"),
+                  "created_at TEXT NOT NULL DEFAULT ''")
+    ensure_column("classes", ("class_names", "sections", "class_name"),
+                  "classes TEXT NOT NULL DEFAULT ''")
+    ensure_column("active", (), "active INTEGER NOT NULL DEFAULT 1")
+    ensure_column("updated_at", (), "updated_at TEXT NOT NULL DEFAULT ''")
+    ensure_column("created_by", (), "created_by INTEGER")
+    ensure_column("updated_by", (), "updated_by INTEGER")
 
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_teachers_active_name ON teachers(active, teacher_name)")
+    current = columns()
+    # Backfill canonical fields when an older database contained both old and new names.
+    for target, aliases in (
+        ("full_name", ("teacher_name", "name", "teacher", "teachername", "nom", "nom_enseignant")),
+        ("subject", ("matiere", "discipline")),
+        ("created_at", ("imported_at", "created", "date_import")),
+        ("classes", ("class_names", "sections", "class_name")),
+    ):
+        if target in current:
+            source = next((current[name] for name in aliases if name in current), None)
+            if source:
+                conn.execute(
+                    f"UPDATE teachers SET {quote(current[target])}=TRIM(COALESCE({quote(source)}, '')) "
+                    f"WHERE TRIM(COALESCE({quote(current[target])}, ''))=''"
+                )
+    conn.execute("UPDATE teachers SET active=1 WHERE active IS NULL")
+    conn.execute("UPDATE teachers SET classes='' WHERE classes IS NULL")
+    conn.execute("UPDATE teachers SET updated_at=created_at WHERE TRIM(COALESCE(updated_at,''))=''")
 
+    # Replace stale index definitions after possible column renames. A legacy duplicate
+    # is retained; in that case use a non-unique index and enforce uniqueness in the API.
+    conn.execute("DROP INDEX IF EXISTS idx_teachers_active_name")
+    conn.execute("CREATE INDEX idx_teachers_active_name ON teachers(active, full_name)")
+    conn.execute("DROP INDEX IF EXISTS idx_teachers_name_subject")
+    try:
+        conn.execute(
+            "CREATE UNIQUE INDEX idx_teachers_name_subject "
+            "ON teachers(lower(trim(full_name)), lower(trim(subject)))"
+        )
+    except sqlite3.IntegrityError:
+        conn.execute(
+            "CREATE INDEX idx_teachers_name_subject "
+            "ON teachers(lower(trim(full_name)), lower(trim(subject)))"
+        )
+
+
+def _teacher_key(name: str, subject: str) -> tuple[str, str]:
+    normalize = lambda value: re.sub(r"\s+", " ", str(value or "")).strip().casefold()
+    return normalize(name), normalize(subject)
+
+
+def _teacher_exists(conn: sqlite3.Connection, name: str, subject: str,
+                    exclude_id: int | None = None) -> bool:
+    wanted = _teacher_key(name, subject)
+    rows = conn.execute("SELECT id,full_name,subject FROM teachers").fetchall()
+    return any(
+        _teacher_key(row["full_name"], row["subject"]) == wanted
+        and (exclude_id is None or int(row["id"]) != int(exclude_id))
+        for row in rows
+    )
 
 
 def _migrate_absence_day_counts(conn: sqlite3.Connection, prior_version: str) -> int:
@@ -358,17 +466,120 @@ def _migrate_absence_day_counts(conn: sqlite3.Connection, prior_version: str) ->
     return migrated
 
 
+
+def _backup_before_schema_upgrade() -> Path | None:
+    """Create a verified SQLite snapshot before any existing database is upgraded.
+
+    The snapshot uses SQLite's online-backup API (including committed WAL content).
+    If it cannot be created and checked, startup stops before schema changes begin.
+    """
+    if not DB_PATH.is_file():
+        return None
+
+    probe = None
+    try:
+        probe = sqlite3.connect(str(DB_PATH), timeout=20)
+        tables = {
+            str(row[0]) for row in
+            probe.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        version = "0"
+        if "settings" in tables:
+            row = probe.execute(
+                "SELECT setting_value FROM settings WHERE setting_key='schema_version'"
+            ).fetchone()
+            version = str(row[0]) if row else "0"
+        teacher_columns = (
+            {str(row[1]) for row in probe.execute("PRAGMA table_info(teachers)").fetchall()}
+            if "teachers" in tables else set()
+        )
+    except sqlite3.Error as exc:
+        raise RuntimeError(
+            f"تعذرت قراءة قاعدة البيانات الحالية؛ أوقفنا الترقية لحماية البيانات: {exc}"
+        ) from exc
+    finally:
+        if probe is not None:
+            probe.close()
+
+    try:
+        current_version = int(version)
+    except (TypeError, ValueError):
+        current_version = 0
+
+    canonical_teacher_columns = {
+        "full_name", "subject", "classes", "active", "created_at", "updated_at"
+    }
+    canonical_record_columns = {"issued_at", "exit_executed_at", "exit_executed_by"}
+    required_tables = {
+        "users", "students", "guardians", "student_guardians", "teachers",
+        "records", "audit_logs", "settings", "student_notes",
+    }
+    record_probe = None
+    try:
+        if "records" in tables:
+            record_probe = sqlite3.connect(str(DB_PATH), timeout=20)
+            record_columns = {
+                str(row[1]) for row in record_probe.execute("PRAGMA table_info(records)").fetchall()
+            }
+        else:
+            record_columns = set()
+    finally:
+        if record_probe is not None:
+            record_probe.close()
+    if (
+        current_version >= int(SCHEMA_VERSION)
+        and required_tables.issubset(tables)
+        and canonical_teacher_columns.issubset(teacher_columns)
+        and canonical_record_columns.issubset(record_columns)
+    ):
+        return None
+
+    backup_dir = DATA_DIR / "backups"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    label = f"v{current_version}" if current_version > 0 else "unknown"
+    backup = backup_dir / f"before_schema_upgrade_{label}_{stamp}.sqlite3"
+    partial = backup.with_name(backup.name + ".partial")
+    try:
+        # _copy_db uses sqlite3.Connection.backup(), so an active WAL is included consistently.
+        _copy_db(DB_PATH, partial)
+        snapshot = sqlite3.connect(str(partial), timeout=20)
+        try:
+            integrity = snapshot.execute("PRAGMA integrity_check").fetchone()[0]
+            if integrity != "ok":
+                raise RuntimeError(f"فشل فحص نسخة ما قبل الترقية: {integrity}")
+        finally:
+            snapshot.close()
+        os.replace(partial, backup)
+        return backup
+    except Exception as exc:
+        try:
+            partial.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise RuntimeError(
+            f"تعذر إنشاء نسخة أمان قبل ترقية قاعدة البيانات؛ لم نبدأ الترحيل: {exc}"
+        ) from exc
+
+
 def init_db() -> None:
+    # A verified snapshot is mandatory before upgrading any existing schema.
+    # Fresh installations have no existing database and do not need this copy.
+    _backup_before_schema_upgrade()
     with db_connect() as conn:
-        # WAL is persistent in the database file. Set it once during initialization,
-        # not on every short-lived connection opened by dashboard/search widgets.
-        conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(_SCHEMA)
+        # SchoolPass 3.1.0 used teacher_name/imported_at; 4.9.4 uses
+        # full_name/created_at/classes. Normalize those columns without copying
+        # or deleting the teacher table or any of its rows.
         _ensure_teacher_schema(conn)
         # Explicit issue timestamp; older records retain their historical created_at value.
         columns = {r[1] for r in conn.execute("PRAGMA table_info(records)")}
         if "issued_at" not in columns:
             conn.execute("ALTER TABLE records ADD COLUMN issued_at TEXT NOT NULL DEFAULT ''")
+        if "exit_executed_at" not in columns:
+            conn.execute("ALTER TABLE records ADD COLUMN exit_executed_at TEXT NOT NULL DEFAULT ''")
+        if "exit_executed_by" not in columns:
+            conn.execute("ALTER TABLE records ADD COLUMN exit_executed_by INTEGER")
         conn.execute("UPDATE records SET issued_at=created_at WHERE TRIM(COALESCE(issued_at,''))=''")
         # Rebuild the immutable trigger so issue timestamp cannot be altered independently.
         # Schema v6 corrects historical absence day counts: the return date is not
@@ -383,25 +594,20 @@ def init_db() -> None:
                              reason, details_json, related_record_id ON records
             BEGIN SELECT RAISE(ABORT, 'record content is immutable'); END""")
         conn.execute("INSERT OR IGNORE INTO settings(setting_key,setting_value) VALUES('school_name',?)", (SCHOOL_NAME,))
+        # Remove obsolete cloud credentials and LAN QR host settings from older installs.
+        conn.execute("DELETE FROM settings WHERE setting_key IN (?, ?, ?)", ("cloud_" + "bridge_url", "cloud_" + "bridge_api_key_enc", "qr_host"))
         conn.execute("INSERT OR IGNORE INTO settings(setting_key,setting_value) VALUES('secret',?)", (secrets.token_hex(32),))
         # Appearance defaults are added with INSERT OR IGNORE so existing 0.2/0.3 data is preserved.
         conn.execute("INSERT OR IGNORE INTO settings(setting_key,setting_value) VALUES('theme_primary','#185A8D')")
         conn.execute("INSERT OR IGNORE INTO settings(setting_key,setting_value) VALUES('theme_secondary','#F2F5F9')")
         conn.execute("INSERT OR IGNORE INTO settings(setting_key,setting_value) VALUES('late_alert_threshold','3')")
+        conn.execute("INSERT OR IGNORE INTO settings(setting_key,setting_value) VALUES('absence_alert_threshold_days','5')")
         conn.execute("INSERT OR IGNORE INTO settings(setting_key,setting_value) VALUES('rtl_shaping','1')")
         conn.execute("INSERT OR IGNORE INTO settings(setting_key,setting_value) VALUES('external_backup_path','')")
-        conn.execute("DELETE FROM settings WHERE setting_key='qr_host'")
         # Older experimental silent printing could ignore A6; force safe PDF preview after upgrade.
         conn.execute("UPDATE settings SET setting_value='open' WHERE setting_key='print_mode' AND setting_value='direct'")
-        # A rollback to this application version must never lower a newer database
-        # schema marker. Newer tables/columns are intentionally left untouched.
-        try:
-            effective_schema_version = str(max(int(prior_version or "0"), int(SCHEMA_VERSION)))
-        except (TypeError, ValueError):
-            effective_schema_version = SCHEMA_VERSION
         conn.execute("INSERT INTO settings(setting_key,setting_value) VALUES('schema_version',?) "
-                     "ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value",
-                     (effective_schema_version,))
+                     "ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value", (SCHEMA_VERSION,))
 
 
 def check_database_integrity() -> None:
@@ -844,145 +1050,6 @@ def import_students(path: str, user_id, deactivate_missing: bool = False) -> Imp
     return report
 
 
-
-# ----------------------------------------------------------------------------- teachers
-def _teacher_rows_from_matrix(rows: list[list[str]]) -> list[dict]:
-    """Read teacher name/subject columns from a CSV/XLSX matrix using Arabic or English headers."""
-    name_headers = {"اسم الأستاذ", "اسم الاستاذ", "الأستاذ", "الاستاذ", "اسم المعلم", "teacher", "teacher name", "name"}
-    subject_headers = {"المادة", "المادة الدراسية", "التخصص", "subject", "discipline"}
-    for header_row, row in enumerate(rows):
-        headers = [_norm_header(v).strip().casefold() for v in row]
-        name_idx = next((i for i, h in enumerate(headers) if h in name_headers or any(x in h for x in ("اسم الأستاذ", "اسم الاستاذ", "teacher name"))), None)
-        subject_idx = next((i for i, h in enumerate(headers) if h in subject_headers or "المادة" in h or "subject" in h), None)
-        if name_idx is None or subject_idx is None:
-            continue
-        result, seen = [], set()
-        for data_row in rows[header_row + 1:]:
-            cells = list(data_row) + [""] * max(0, len(headers) - len(data_row))
-            name = " ".join(str(cells[name_idx] or "").replace("\u200f", "").split()).strip()
-            subject = " ".join(str(cells[subject_idx] or "").replace("\u200f", "").split()).strip()
-            if not name or not subject:
-                continue
-            if len(name) > 100 or len(subject) > 80:
-                raise ValueError("اسم الأستاذ يجب ألا يتجاوز 100 حرف والمادة 80 حرفًا.")
-            key = (name.casefold(), subject.casefold())
-            if key not in seen:
-                result.append({"teacher_name": name, "subject": subject})
-                seen.add(key)
-        return result
-    raise ValueError("لم أجد عمودي «اسم الأستاذ» و«المادة» في الملف.")
-
-
-def read_teachers_file(path: str) -> list[dict]:
-    """Read a teachers CSV/XLSX file without modifying the live database."""
-    suffix = Path(path).suffix.lower()
-    if suffix == ".xlsx":
-        from openpyxl import load_workbook
-        wb = load_workbook(path, read_only=True, data_only=True)
-        try:
-            for ws in wb.worksheets:
-                rows = [["" if value is None else str(value).strip() for value in row]
-                        for row in ws.iter_rows(values_only=True)]
-                try:
-                    return _teacher_rows_from_matrix(rows)
-                except ValueError:
-                    continue
-        finally:
-            wb.close()
-        raise ValueError("لم أجد ورقة Excel تحتوي اسم الأستاذ والمادة.")
-    if suffix == ".csv":
-        decoded = _decode_text(Path(path).read_bytes())
-        for delimiter in (",", ";", "\t"):
-            rows = list(csv.reader(io.StringIO(decoded, newline=""), delimiter=delimiter))
-            try:
-                return _teacher_rows_from_matrix(rows)
-            except ValueError:
-                continue
-        raise ValueError("لم أجد عمودي «اسم الأستاذ» و«المادة» في ملف CSV.")
-    raise ValueError("الصيغ المقبولة لاستيراد الأساتذة هي XLSX أو CSV.")
-
-
-def get_teachers(search: str = "", active_only: bool = True) -> list[sqlite3.Row]:
-    query = str(search or "").strip()
-    clauses, params = [], []
-    if active_only:
-        clauses.append("active=1")
-    if query:
-        clauses.append("(teacher_name LIKE ? OR subject LIKE ?)")
-        params.extend((f"%{query}%", f"%{query}%"))
-    sql = "SELECT * FROM teachers"
-    if clauses:
-        sql += " WHERE " + " AND ".join(clauses)
-    sql += " ORDER BY teacher_name COLLATE NOCASE, subject COLLATE NOCASE"
-    with db_connect() as conn:
-        return conn.execute(sql, params).fetchall()
-
-
-def import_teachers(path: str, user_id) -> dict:
-    admin = require_admin(user_id)
-    teachers = read_teachers_file(path)
-    if not teachers:
-        raise ValueError("لم يتضمن الملف أي أستاذ صالحًا للاستيراد.")
-    inserted = updated = 0
-    stamp = now_iso()
-    with db_connect() as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        for item in teachers:
-            old = conn.execute("SELECT id FROM teachers WHERE teacher_name=? AND subject=? ORDER BY id LIMIT 1",
-                               (item["teacher_name"], item["subject"])).fetchone()
-            if old:
-                conn.execute("UPDATE teachers SET active=1,imported_at=? WHERE id=?",
-                             (stamp, old["id"]))
-                updated += 1
-            else:
-                conn.execute("INSERT INTO teachers(teacher_name,subject,active,imported_at) VALUES(?,?,1,?)",
-                             (item["teacher_name"], item["subject"], stamp))
-                inserted += 1
-    audit(admin["id"], "استيراد قائمة الأساتذة", "teachers", "",
-          f"الملف: {Path(path).name}؛ جديد: {inserted}؛ موجود/محدّث: {updated}")
-    return {"inserted": inserted, "updated": updated, "total": len(teachers)}
-
-
-def add_teacher_as(actor, teacher_name: str, subject: str) -> sqlite3.Row:
-    admin = require_admin(actor)
-    name, discipline = " ".join(str(teacher_name or "").split()), " ".join(str(subject or "").split())
-    if not name or not discipline:
-        raise ValueError("اسم الأستاذ والمادة حقول إلزامية.")
-    if len(name) > 100 or len(discipline) > 80:
-        raise ValueError("اسم الأستاذ يجب ألا يتجاوز 100 حرف والمادة 80 حرفًا.")
-    with db_connect() as conn:
-        existing = conn.execute("SELECT id FROM teachers WHERE teacher_name=? AND subject=? ORDER BY id LIMIT 1",
-                                 (name, discipline)).fetchone()
-        if existing:
-            conn.execute("UPDATE teachers SET active=1,imported_at=? WHERE id=?", (now_iso(), existing["id"]))
-        else:
-            conn.execute("INSERT INTO teachers(teacher_name,subject,active,imported_at) VALUES(?,?,1,?)",
-                         (name, discipline, now_iso()))
-        row = conn.execute("SELECT * FROM teachers WHERE teacher_name=? AND subject=? ORDER BY id LIMIT 1",
-                           (name, discipline)).fetchone()
-    audit(admin["id"], "إضافة أستاذ", "teacher", str(row["id"]), f"{name} — {discipline}")
-    return row
-
-
-def set_teacher_active_as(actor, teacher_id: int, active: bool) -> None:
-    admin = require_admin(actor)
-    with db_connect() as conn:
-        row = conn.execute("SELECT * FROM teachers WHERE id=?", (int(teacher_id),)).fetchone()
-        if not row:
-            raise ValueError("الأستاذ غير موجود.")
-        conn.execute("UPDATE teachers SET active=? WHERE id=?", (1 if active else 0, int(teacher_id)))
-    audit(admin["id"], "تغيير حالة أستاذ", "teacher", str(teacher_id),
-          f"{row['teacher_name']} — {row['subject']}؛ نشط={bool(active)}")
-
-
-def write_teachers_template(path: str) -> Path:
-    out = Path(path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with out.open("w", encoding="utf-8-sig", newline="") as handle:
-        csv.writer(handle).writerow(["اسم الأستاذ", "المادة"])
-    return out
-
-
 def student_name(row) -> str:
     return (str(row["last_name"]) + " " + str(row["first_name"])).strip()
 
@@ -994,6 +1061,226 @@ def get_student(key: str) -> sqlite3.Row | None:
 
 # ----------------------------------------------------------------------------- records
 _PREFIXES = {"late": "SP", "absence_return": "SP", "special_entry": "SP", "exit_permit": "SP", "exit_return": "SP"}
+
+
+
+
+def _teacher_text(value: str, label: str, limit: int) -> str:
+    value = re.sub(r"\s+", " ", str(value or "")).strip()
+    if not value:
+        raise ValueError(f"أدخل {label}.")
+    if len(value) > limit:
+        raise ValueError(f"{label} طويل جدًا (الحد الأقصى {limit} حرفًا).")
+    return value
+
+
+def list_teachers(active_only: bool = True) -> list[sqlite3.Row]:
+    query = "SELECT * FROM teachers"
+    if active_only:
+        query += " WHERE active=1"
+    query += " ORDER BY full_name COLLATE NOCASE, subject COLLATE NOCASE, id"
+    with db_connect() as conn:
+        return conn.execute(query).fetchall()
+
+
+def search_teachers(query: str = "", limit: int = 15) -> list[sqlite3.Row]:
+    q = re.sub(r"\s+", " ", str(query or "")).strip()
+    with db_connect() as conn:
+        return conn.execute(
+            "SELECT * FROM teachers WHERE active=1 AND (full_name LIKE ? OR subject LIKE ? OR classes LIKE ?) "
+            "ORDER BY full_name COLLATE NOCASE, subject COLLATE NOCASE LIMIT ?",
+            (f"%{q}%", f"%{q}%", f"%{q}%", max(1, min(int(limit), 50))),
+        ).fetchall()
+
+
+def get_teacher(teacher_id: int, active_only: bool = False) -> sqlite3.Row | None:
+    with db_connect() as conn:
+        query = "SELECT * FROM teachers WHERE id=?" + (" AND active=1" if active_only else "")
+        return conn.execute(query, (int(teacher_id),)).fetchone()
+
+
+def create_teacher_as(actor, full_name: str, subject: str, classes: str = "") -> sqlite3.Row:
+    admin = require_admin(actor)
+    name = _teacher_text(full_name, "اسم الأستاذ", 120)
+    subject_text = _teacher_text(subject, "المادة", 100)
+    classes_text = re.sub(r"\s+", " ", str(classes or "")).strip()
+    if len(classes_text) > 240:
+        raise ValueError("قائمة الأقسام طويلة جدًا (الحد الأقصى 240 حرفًا).")
+    timestamp = now_iso()
+    try:
+        with db_connect() as conn:
+            if _teacher_exists(conn, name, subject_text):
+                raise ValueError("هذا الأستاذ مسجل مسبقًا بالمادة نفسها.")
+            cur = conn.execute(
+                "INSERT INTO teachers(full_name,subject,classes,active,created_at,updated_at,created_by,updated_by) "
+                "VALUES(?,?,?,1,?,?,?,?)",
+                (name, subject_text, classes_text, timestamp, timestamp, admin["id"], admin["id"]),
+            )
+            teacher_id = cur.lastrowid
+            conn.execute(
+                "INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+                (timestamp, admin["id"], "إضافة أستاذ", "teacher", str(teacher_id), f"{name} — {subject_text}"),
+            )
+            return conn.execute("SELECT * FROM teachers WHERE id=?", (teacher_id,)).fetchone()
+    except sqlite3.IntegrityError as exc:
+        raise ValueError("هذا الأستاذ مسجل مسبقًا بالمادة نفسها.") from exc
+
+
+def update_teacher_as(actor, teacher_id: int, full_name: str, subject: str, classes: str = "") -> sqlite3.Row:
+    admin = require_admin(actor)
+    name = _teacher_text(full_name, "اسم الأستاذ", 120)
+    subject_text = _teacher_text(subject, "المادة", 100)
+    classes_text = re.sub(r"\s+", " ", str(classes or "")).strip()
+    if len(classes_text) > 240:
+        raise ValueError("قائمة الأقسام طويلة جدًا (الحد الأقصى 240 حرفًا).")
+    timestamp = now_iso()
+    try:
+        with db_connect() as conn:
+            old = conn.execute("SELECT * FROM teachers WHERE id=?", (int(teacher_id),)).fetchone()
+            if not old:
+                raise ValueError("الأستاذ غير موجود.")
+            if _teacher_exists(conn, name, subject_text, exclude_id=int(teacher_id)):
+                raise ValueError("يوجد أستاذ مسجل بالاسم والمادة نفسيهما.")
+            conn.execute(
+                "UPDATE teachers SET full_name=?,subject=?,classes=?,updated_at=?,updated_by=? WHERE id=?",
+                (name, subject_text, classes_text, timestamp, admin["id"], int(teacher_id)),
+            )
+            conn.execute(
+                "INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+                (timestamp, admin["id"], "تعديل بيانات أستاذ", "teacher", str(teacher_id),
+                 f"{old['full_name']} — {old['subject']} ← {name} — {subject_text}"),
+            )
+            return conn.execute("SELECT * FROM teachers WHERE id=?", (int(teacher_id),)).fetchone()
+    except sqlite3.IntegrityError as exc:
+        raise ValueError("يوجد أستاذ مسجل بالاسم والمادة نفسيهما.") from exc
+
+
+def set_teacher_active_as(actor, teacher_id: int, active: bool) -> None:
+    admin = require_admin(actor)
+    with db_connect() as conn:
+        row = conn.execute("SELECT * FROM teachers WHERE id=?", (int(teacher_id),)).fetchone()
+        if not row:
+            raise ValueError("الأستاذ غير موجود.")
+        conn.execute("UPDATE teachers SET active=?,updated_at=?,updated_by=? WHERE id=?",
+                     (1 if active else 0, now_iso(), admin["id"], int(teacher_id)))
+        conn.execute(
+            "INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+            (now_iso(), admin["id"], "تفعيل أستاذ" if active else "إيقاف أستاذ", "teacher",
+             str(teacher_id), f"{row['full_name']} — {row['subject']}"),
+        )
+
+
+def _read_teacher_rows(path: str) -> list[dict]:
+    suffix = Path(path).suffix.lower()
+    if suffix in (".xlsx", ".xlsm"):
+        from openpyxl import load_workbook
+        workbook = load_workbook(path, read_only=True, data_only=True)
+        try:
+            rows = [list(row) for row in workbook.active.iter_rows(values_only=True)]
+        finally:
+            workbook.close()
+    elif suffix == ".csv":
+        with open(path, "r", encoding="utf-8-sig", newline="") as stream:
+            rows = list(csv.reader(stream))
+    else:
+        raise ValueError("استعمل ملف Excel بصيغة .xlsx أو .xlsm أو ملف CSV.")
+    if not rows:
+        raise ValueError("الملف فارغ.")
+    def key(value):
+        return re.sub(r"[\s_\-]+", "", _norm_header(value)).lower()
+    headers = [key(value) for value in rows[0]]
+    name_keys = {"اسمالأستاذ", "اسمالاستاذ", "الأستاذ", "الاستاذ", "الاسمواللقب", "teachername", "fullname", "name"}
+    subject_keys = {"المادة", "المادةالدراسية", "التخصص", "subject", "discipline"}
+    class_keys = {"الأقسام", "القسم", "الأقسامالمسندة", "classes", "class", "sections"}
+    def index_for(choices):
+        return next((i for i, item in enumerate(headers) if item in choices), None)
+    ni, si, ci = index_for(name_keys), index_for(subject_keys), index_for(class_keys)
+    if ni is None or si is None:
+        raise ValueError("يجب أن يحتوي الصف الأول على عمودَي اسم الأستاذ والمادة، ويمكن إضافة عمود الأقسام.")
+    prepared = []
+    for row_no, values in enumerate(rows[1:], start=2):
+        def cell(i):
+            return "" if i is None or i >= len(values) or values[i] is None else str(values[i]).strip()
+        name, subject, classes = cell(ni), cell(si), cell(ci)
+        if name or subject or classes:
+            prepared.append({"row": row_no, "full_name": name, "subject": subject, "classes": classes})
+    return prepared
+
+
+def preview_teacher_import(path: str) -> dict:
+    source = _read_teacher_rows(path)
+    with db_connect() as conn:
+        existing_rows = conn.execute("SELECT full_name,subject FROM teachers").fetchall()
+    existing = {(re.sub(r"\s+", " ", r["full_name"]).strip().casefold(),
+                  re.sub(r"\s+", " ", r["subject"]).strip().casefold()) for r in existing_rows}
+    seen, preview = set(), []
+    counts = {"ready": 0, "existing": 0, "duplicate_file": 0, "invalid": 0}
+    for item in source:
+        name = re.sub(r"\s+", " ", item["full_name"]).strip()
+        subject = re.sub(r"\s+", " ", item["subject"]).strip()
+        key = (name.casefold(), subject.casefold())
+        status, message = "ready", "جاهز للإضافة"
+        if not name or not subject or len(name) > 120 or len(subject) > 100 or len(item["classes"]) > 240:
+            status, message = "invalid", "بيانات ناقصة أو أطول من الحد المسموح"
+        elif key in existing:
+            status, message = "existing", "مسجل مسبقًا — لن تتغير بياناته"
+        elif key in seen:
+            status, message = "duplicate_file", "مكرر داخل الملف — ستُضاف نسخة واحدة فقط"
+        else:
+            seen.add(key)
+        counts[status] += 1
+        preview.append({**item, "full_name": name, "subject": subject, "status": status, "message": message})
+    return {"rows": preview, "counts": counts, "total": len(preview)}
+
+
+def import_teachers_as(path: str, actor) -> dict:
+    admin = require_admin(actor)
+    preview = preview_teacher_import(path)
+    added = 0
+    timestamp = now_iso()
+    with db_connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        for item in preview["rows"]:
+            if item["status"] != "ready":
+                continue
+            if _teacher_exists(conn, item["full_name"], item["subject"]):
+                continue
+            try:
+                conn.execute(
+                    "INSERT INTO teachers(full_name,subject,classes,active,created_at,updated_at,created_by,updated_by) "
+                    "VALUES(?,?,?,1,?,?,?,?)",
+                    (item["full_name"], item["subject"], item["classes"], timestamp, timestamp, admin["id"], admin["id"]),
+                )
+                added += 1
+            except sqlite3.IntegrityError:
+                pass
+        conn.execute(
+            "INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+            (timestamp, admin["id"], "استيراد قائمة الأساتذة", "teacher", "",
+             f"أضيف {added} أستاذًا؛ لم تُستبدل أو تُحذف أي بيانات موجودة."),
+        )
+    return {"added": added, "preview": preview}
+
+
+def list_active_accounts() -> list[sqlite3.Row]:
+    with db_connect() as conn:
+        return conn.execute(
+            "SELECT id,username,display_name,role FROM users WHERE active=1 "
+            "ORDER BY CASE role WHEN 'admin' THEN 0 ELSE 1 END, display_name COLLATE NOCASE"
+        ).fetchall()
+
+
+def search_students(query: str = "", limit: int = 20) -> list[sqlite3.Row]:
+    q = re.sub(r"\s+", " ", str(query or "")).strip()
+    p = f"%{q}%"
+    with db_connect() as conn:
+        return conn.execute(
+            "SELECT * FROM students WHERE active=1 AND "
+            "(student_key LIKE ? OR last_name LIKE ? OR first_name LIKE ? OR "
+            "(last_name||' '||first_name) LIKE ? OR (first_name||' '||last_name) LIKE ? OR class_name LIKE ?) "
+            "ORDER BY last_name COLLATE NOCASE, first_name COLLATE NOCASE LIMIT ?",
+            (p, p, p, p, p, p, max(1, min(int(limit), 50))),
+        ).fetchall()
 
 
 def next_record_no(kind: str, conn: sqlite3.Connection) -> str:
@@ -1104,6 +1391,79 @@ def monthly_late_count(student_key: str, month: str | None = None) -> int:
                                 (str(student_key), month)).fetchone()[0])
 
 
+
+
+def list_student_notes(student_key: str, user_id) -> list[dict]:
+    """List the pupil's append-only administrative notes for active staff."""
+    require_user(user_id)
+    with db_connect() as conn:
+        rows=conn.execute(
+            """SELECT n.id,n.student_key,n.note,n.created_at,n.user_id,
+                      COALESCE(u.display_name,'غير معروف') AS supervisor
+               FROM student_notes n LEFT JOIN users u ON u.id=n.user_id
+               WHERE n.student_key=? ORDER BY n.created_at DESC,n.id DESC LIMIT 200""",
+            (str(student_key),)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def add_student_note(student_key: str, user_id, note: str) -> dict:
+    """Append an administrative note; database triggers prevent later edits/deletion."""
+    actor=require_user(user_id)
+    key,value=str(student_key or '').strip(),str(note or '').strip()
+    if not key or not value:
+        raise ValueError("اكتب الملاحظة الإدارية وحدد التلميذ.")
+    if len(value)>500:
+        raise ValueError("الملاحظة الإدارية طويلة جدًا؛ الحد الأقصى 500 حرف.")
+    with db_connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if not conn.execute("SELECT 1 FROM students WHERE student_key=?",(key,)).fetchone():
+            raise ValueError("التلميذ غير موجود في قاعدة البيانات.")
+        cur=conn.execute("INSERT INTO student_notes(student_key,note,created_at,user_id) VALUES(?,?,?,?)",
+                         (key,value,now_iso(),actor["id"]))
+        note_id=int(cur.lastrowid)
+        conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+                     (now_iso(),actor["id"],"إضافة ملاحظة إدارية للتلميذ","student_note",str(note_id),
+                      f"التلميذ: {key}؛ أضيفت ملاحظة إدارية."))
+        row=conn.execute(
+            """SELECT n.id,n.student_key,n.note,n.created_at,n.user_id,
+                      COALESCE(u.display_name,'غير معروف') AS supervisor
+               FROM student_notes n LEFT JOIN users u ON u.id=n.user_id WHERE n.id=?""",
+            (note_id,)).fetchone()
+    return dict(row)
+
+
+def student_monthly_attention(student_key: str, user_id, month: str | None = None) -> dict:
+    """Count monthly lates and real absence-days overlapping the selected calendar month."""
+    require_user(user_id)
+    month=month or date.today().strftime("%Y-%m")
+    if not re.fullmatch(r"\d{4}-\d{2}",month):
+        raise ValueError("صيغة الشهر غير صحيحة؛ استعمل YYYY-MM.")
+    try:
+        year,number=(int(x) for x in month.split("-"))
+        start_month=date(year,number,1)
+        next_month=date(year+1,1,1) if number==12 else date(year,number+1,1)
+    except ValueError as exc:
+        raise ValueError("الشهر المحدد غير صحيح.") from exc
+    late_count=monthly_late_count(str(student_key),month)
+    with db_connect() as conn:
+        absence_rows=conn.execute(
+            "SELECT details_json FROM records WHERE student_key=? AND kind='absence_return' AND status<>'cancelled'",
+            (str(student_key),)).fetchall()
+    days=0
+    for row in absence_rows:
+        try:
+            details=json.loads(row["details_json"] or "{}")
+            first=date.fromisoformat(str(details.get("absence_start",""))[:10])
+            last=date.fromisoformat(str(details.get("return_date",""))[:10])
+            left,right=max(first,start_month),min(last,next_month)
+            if right>left: days+=(right-left).days
+        except (ValueError,TypeError,json.JSONDecodeError):
+            continue
+    notes_rows=list_student_notes(str(student_key),user_id)
+    return {"month":month,"late_count":int(late_count),"absence_days":int(days),
+            "absence_return_count":len(absence_rows),"note_count":len(notes_rows),"recent_notes":notes_rows[:2]}
+
+
 LATE_REASON_LABELS = {
     "consultation": "التواجد في الاستشارة",
     "transport": "التأخر بسبب انعدام النقل",
@@ -1133,7 +1493,7 @@ def create_late_slip(student, user_id, reason: str, note: str = "") -> sqlite3.R
 
 
 def create_special_entry(student, user_id, entry_reason: str, teacher_name: str = "",
-                         subject: str = "", note: str = "") -> sqlite3.Row:
+                          subject: str = "", note: str = "", teacher_id: int | None = None) -> sqlite3.Row:
     """Create a special entry permit without counting it as an ordinary absence."""
     entry_reason = str(entry_reason or "").strip()
     teacher_name, subject, note = str(teacher_name or "").strip(), str(subject or "").strip(), str(note or "").strip()
@@ -1143,9 +1503,15 @@ def create_special_entry(student, user_id, entry_reason: str, teacher_name: str 
         raise ValueError("الملاحظة طويلة جدًا (الحد الأقصى 200 حرف).")
     details = {"entry_reason": entry_reason, "entry_reason_label": SPECIAL_ENTRY_LABELS[entry_reason]}
     if entry_reason == "class_expulsion":
+        if teacher_id is not None:
+            teacher = get_teacher(int(teacher_id), active_only=True)
+            if not teacher:
+                raise ValueError("الأستاذ المحدد غير موجود أو غير نشط. حدّث القائمة واختر أستاذًا نشطًا.")
+            teacher_name, subject = str(teacher["full_name"]), str(teacher["subject"])
+            details["expelling_teacher_id"] = int(teacher["id"])
         if not teacher_name or not subject:
-            raise ValueError("عند الطرد من الحصة يجب تسجيل اسم الأستاذ والمادة.")
-        if len(teacher_name) > 100 or len(subject) > 80:
+            raise ValueError("عند الطرد من الحصة يجب إدخال اسم الأستاذ والمادة واختيارهما من قائمة الأساتذة.")
+        if len(teacher_name) > 120 or len(subject) > 100:
             raise ValueError("اسم الأستاذ أو المادة أطول من الحد المسموح.")
         details.update({"expelling_teacher": teacher_name, "subject": subject})
         reason = f"{SPECIAL_ENTRY_LABELS[entry_reason]} — الأستاذ: {teacher_name} — المادة: {subject}"
@@ -1253,6 +1619,239 @@ def validate_national_id(value: str) -> str:
     return nid
 
 
+GUARDIAN_RELATIONSHIPS = ("الأب", "الأم", "الوصي بالكفالة", "أخرى")
+
+
+def _guardian_national_id_hash(national_id: str) -> str:
+    """Keyed digest used to detect duplicate guardian identities without storing an ID in clear text."""
+    secret = setting("secret")
+    if not secret:
+        raise RuntimeError("مفتاح حماية قاعدة البيانات غير موجود؛ أعد تشغيل تهيئة SchoolPass قبل تسجيل ولي جديد.")
+    return hmac.new(secret.encode("utf-8"), national_id.encode("ascii"), hashlib.sha256).hexdigest()
+
+
+def list_student_guardians(student_id: int, user_id) -> list[dict]:
+    """Return linked guardians for permit forms; full IDs are decrypted only in memory and access is audited."""
+    user = require_user(user_id)
+    with db_connect() as conn:
+        rows = conn.execute(
+            """SELECT g.id,g.full_name,g.national_id_enc,g.national_id_last4,g.national_id_length,g.phone,
+                      sg.relationship,sg.relationship_other,sg.is_primary
+               FROM student_guardians sg JOIN guardians g ON g.id=sg.guardian_id
+               WHERE sg.student_id=? ORDER BY sg.is_primary DESC, g.full_name COLLATE NOCASE""",
+            (int(student_id),),
+        ).fetchall()
+    result = []
+    for row in rows:
+        item = dict(row)
+        try:
+            item["national_id"] = reveal_sensitive_text(item.pop("national_id_enc"))
+        except Exception as exc:
+            raise RuntimeError(
+                "تعذر فك تشفير رقم بطاقة الولي على حساب Windows الحالي. "
+                "استعمل حساب Windows الذي سُجلت به البيانات أو اطلب من المدير نقلها بطريقة آمنة."
+            ) from exc
+        item["national_id_masked"] = "*" * max(4, int(item["national_id_length"] or 0) - 4) + item["national_id_last4"]
+        item["relationship_label"] = item["relationship_other"] if item["relationship"] == "أخرى" else item["relationship"]
+        result.append(item)
+    if rows:
+        audit(user["id"], "عرض بيانات أولياء التلميذ", "student", student_id,
+              f"عدد الأولياء المعروضين: {len(rows)}؛ أرقام الهوية لم تُدرج في سجل التدقيق.")
+    return result
+
+
+def create_guardian_for_student(actor, student_id: int, full_name: str, relationship: str,
+                                national_id: str, phone: str = "", relationship_other: str = "",
+                                make_primary: bool = False) -> dict:
+    """Create or reuse a guardian profile, link it to a student, and optionally mark it primary.
+    
+    Supervisors may add guardians while issuing a permit. The full ID is never stored in clear text.
+    """
+    user = require_user(actor)
+    name = re.sub(r"\s+", " ", str(full_name or "")).strip()
+    rel = str(relationship or "").strip()
+    other = re.sub(r"\s+", " ", str(relationship_other or "")).strip()
+    phone_text = re.sub(r"\s+", " ", str(phone or "")).strip()
+    if not name or len(name) > 120:
+        raise ValueError("أدخل الاسم الكامل للولي (حتى 120 حرفًا).")
+    if rel not in GUARDIAN_RELATIONSHIPS:
+        raise ValueError("اختر صلة القرابة من القائمة.")
+    if rel == "أخرى" and (not other or len(other) > 80):
+        raise ValueError("حدد صلة القرابة الأخرى (حتى 80 حرفًا).")
+    if len(phone_text) > 30:
+        raise ValueError("رقم الهاتف طويل جدًا (الحد الأقصى 30 حرفًا).")
+    nid = validate_national_id(national_id)
+    try:
+        encrypted = protect_sensitive_text(nid)
+    except Exception as exc:
+        raise RuntimeError(f"تعذر تشفير رقم بطاقة الولي على حساب Windows الحالي؛ لم تُحفظ البيانات.\n{exc}") from exc
+    digest = _guardian_national_id_hash(nid)
+    stamp = now_iso()
+    student_id = int(student_id)
+    with db_connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if not conn.execute("SELECT 1 FROM students WHERE id=?", (student_id,)).fetchone():
+            raise ValueError("التلميذ غير موجود؛ حدّث قائمة التلاميذ ثم أعد المحاولة.")
+        guardian = conn.execute("SELECT * FROM guardians WHERE national_id_hash=?", (digest,)).fetchone()
+        if guardian and guardian["full_name"].casefold() != name.casefold():
+            raise ValueError(
+                f"رقم بطاقة التعريف مسجل سابقًا باسم «{guardian['full_name']}». "
+                "اختر بيانات الولي المسجل بدل إنشاء شخص مكرر."
+            )
+        if guardian:
+            guardian_id = int(guardian["id"])
+            if phone_text and not guardian["phone"]:
+                conn.execute("UPDATE guardians SET phone=?,updated_at=?,updated_by=? WHERE id=?",
+                             (phone_text, stamp, user["id"], guardian_id))
+        else:
+            cur = conn.execute(
+                """INSERT INTO guardians(full_name,national_id_enc,national_id_hash,national_id_last4,
+                       national_id_length,phone,created_at,updated_at,created_by,updated_by)
+                   VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                (name, encrypted, digest, nid[-4:], len(nid), phone_text,
+                 stamp, stamp, user["id"], user["id"]),
+            )
+            guardian_id = int(cur.lastrowid)
+        linked = conn.execute(
+            "SELECT id,is_primary FROM student_guardians WHERE student_id=? AND guardian_id=?",
+            (student_id, guardian_id),
+        ).fetchone()
+        primary = bool(make_primary or not conn.execute(
+            "SELECT 1 FROM student_guardians WHERE student_id=? AND is_primary=1", (student_id,)
+        ).fetchone())
+        if primary:
+            conn.execute("UPDATE student_guardians SET is_primary=0 WHERE student_id=?", (student_id,))
+        if linked:
+            conn.execute(
+                """UPDATE student_guardians SET relationship=?,relationship_other=?,is_primary=?
+                   WHERE id=?""",
+                (rel, other if rel == "أخرى" else "", 1 if primary else int(linked["is_primary"]), linked["id"]),
+            )
+        else:
+            conn.execute(
+                """INSERT INTO student_guardians(student_id,guardian_id,relationship,relationship_other,
+                       is_primary,created_at,created_by) VALUES(?,?,?,?,?,?,?)""",
+                (student_id, guardian_id, rel, other if rel == "أخرى" else "", 1 if primary else 0,
+                 stamp, user["id"]),
+            )
+        conn.execute(
+            "INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+            (stamp, user["id"], "إضافة أو ربط ولي بتلميذ", "guardian", str(guardian_id),
+             f"{name}؛ التلميذ #{student_id}؛ الصلة: {other if rel == 'أخرى' else rel}؛ ولي أساسي: {'نعم' if primary else 'لا'}"),
+        )
+    for item in list_student_guardians(student_id, user["id"]):
+        if item["id"] == guardian_id:
+            return item
+    raise RuntimeError("تم حفظ بيانات الولي لكن تعذر استرجاعها؛ أعد فتح نموذج الرخصة.")
+
+
+def set_primary_student_guardian(actor, student_id: int, guardian_id: int) -> None:
+    user = require_user(actor)
+    with db_connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        link = conn.execute(
+            "SELECT 1 FROM student_guardians WHERE student_id=? AND guardian_id=?",
+            (int(student_id), int(guardian_id)),
+        ).fetchone()
+        if not link:
+            raise ValueError("هذا الولي غير مرتبط بالتلميذ المحدد.")
+        conn.execute("UPDATE student_guardians SET is_primary=0 WHERE student_id=?", (int(student_id),))
+        conn.execute("UPDATE student_guardians SET is_primary=1 WHERE student_id=? AND guardian_id=?",
+                     (int(student_id), int(guardian_id)))
+        conn.execute(
+            "INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+            (now_iso(), user["id"], "تعيين الولي الأساسي", "student", str(student_id),
+             f"الولي #{guardian_id} أصبح الولي الأساسي."),
+        )
+
+
+def list_guardians_as_admin(actor, query: str = "") -> list[dict]:
+    admin = require_admin(actor)
+    term = re.sub(r"\s+", " ", str(query or "")).strip()
+    params: list[object] = []
+    where = ""
+    if term:
+        where = "WHERE g.full_name LIKE ? OR g.phone LIKE ? OR g.national_id_last4 LIKE ?"
+        params.extend([f"%{term}%", f"%{term}%", f"%{term[-4:]}%"])
+        if term.isdigit() and 6 <= len(term) <= 20:
+            where = "(" + where[6:] + " OR g.national_id_hash=?)"
+            params.append(_guardian_national_id_hash(validate_national_id(term)))
+    with db_connect() as conn:
+        rows = conn.execute(
+            f"""SELECT g.id,g.full_name,g.national_id_last4,g.national_id_length,g.phone,
+                       COUNT(DISTINCT sg.student_id) AS student_count,
+                       GROUP_CONCAT(DISTINCT s.last_name||' '||s.first_name||' — '||
+                           CASE WHEN sg.relationship='أخرى' THEN sg.relationship_other ELSE sg.relationship END) AS linked_students
+                FROM guardians g
+                LEFT JOIN student_guardians sg ON sg.guardian_id=g.id
+                LEFT JOIN students s ON s.id=sg.student_id
+                {where}
+                GROUP BY g.id
+                ORDER BY g.full_name COLLATE NOCASE LIMIT 1000""",
+            params,
+        ).fetchall()
+    # Directory filtering runs on every keystroke; only full-ID disclosure is audit-logged.
+    return [dict(row) for row in rows]
+
+
+def get_guardian_as_admin(actor, guardian_id: int) -> dict:
+    admin = require_admin(actor)
+    with db_connect() as conn:
+        row = conn.execute("SELECT * FROM guardians WHERE id=?", (int(guardian_id),)).fetchone()
+    if not row:
+        raise ValueError("الولي غير موجود.")
+    result = dict(row)
+    try:
+        result["national_id"] = reveal_sensitive_text(result.pop("national_id_enc"))
+    except Exception as exc:
+        raise RuntimeError("تعذر فك تشفير رقم بطاقة الولي على حساب Windows الحالي.") from exc
+    audit(admin["id"], "عرض رقم بطاقة ولي كامل", "guardian", guardian_id,
+          "تم عرض الرقم للمدير في نافذة تعديل بيانات الولي.")
+    return result
+
+
+def update_guardian_as_admin(actor, guardian_id: int, full_name: str, phone: str = "",
+                             national_id: str = "") -> dict:
+    admin = require_admin(actor)
+    name = re.sub(r"\s+", " ", str(full_name or "")).strip()
+    phone_text = re.sub(r"\s+", " ", str(phone or "")).strip()
+    if not name or len(name) > 120:
+        raise ValueError("أدخل الاسم الكامل للولي (حتى 120 حرفًا).")
+    if len(phone_text) > 30:
+        raise ValueError("رقم الهاتف طويل جدًا (الحد الأقصى 30 حرفًا).")
+    stamp = now_iso()
+    with db_connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        old = conn.execute("SELECT * FROM guardians WHERE id=?", (int(guardian_id),)).fetchone()
+        if not old:
+            raise ValueError("الولي غير موجود.")
+        if str(national_id or "").strip():
+            nid = validate_national_id(national_id)
+            digest = _guardian_national_id_hash(nid)
+            duplicate = conn.execute("SELECT id FROM guardians WHERE national_id_hash=? AND id<>?",
+                                     (digest, int(guardian_id))).fetchone()
+            if duplicate:
+                raise ValueError("رقم بطاقة التعريف مرتبط بملف ولي آخر.")
+            try:
+                encrypted = protect_sensitive_text(nid)
+            except Exception as exc:
+                raise RuntimeError(f"تعذر تشفير رقم بطاقة الولي؛ لم تُحفظ التعديلات.\n{exc}") from exc
+            conn.execute(
+                """UPDATE guardians SET full_name=?,phone=?,national_id_enc=?,national_id_hash=?,
+                       national_id_last4=?,national_id_length=?,updated_at=?,updated_by=? WHERE id=?""",
+                (name, phone_text, encrypted, digest, nid[-4:], len(nid), stamp, admin["id"], int(guardian_id)),
+            )
+        else:
+            conn.execute("UPDATE guardians SET full_name=?,phone=?,updated_at=?,updated_by=? WHERE id=?",
+                         (name, phone_text, stamp, admin["id"], int(guardian_id)))
+        conn.execute(
+            "INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+            (stamp, admin["id"], "تعديل بيانات ولي", "guardian", str(guardian_id),
+             f"{old['full_name']} ← {name}؛ لم يُسجل رقم الهوية في سجل التدقيق."),
+        )
+    return get_guardian_as_admin(admin["id"], guardian_id)
+
+
 def create_exit_permit(student, user_id, reason: str, guardian_name: str, relationship: str, national_id: str) -> sqlite3.Row:
     reason, guardian_name, relationship = reason.strip(), guardian_name.strip(), relationship.strip()
     if not (reason and guardian_name and relationship and national_id.strip()):
@@ -1334,6 +1933,92 @@ def return_from_exit(record_id: int, user_id) -> sqlite3.Row:
         conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
                      (now_iso(), user["id"], "تسجيل عودة بعد خروج استثنائي", "record", str(record_id), f"{permit['record_no']} → {slip['record_no']}"))
     return slip
+
+
+
+
+def mark_exit_executed(record_id: int, user_id) -> sqlite3.Row:
+    """Record gatekeeper-confirmed physical exit separately from permit issuance."""
+    actor=require_user(user_id)
+    with db_connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row=conn.execute("SELECT * FROM records WHERE id=?",(int(record_id),)).fetchone()
+        if not row or row["kind"]!="exit_permit":
+            raise ValueError("السجل المحدد ليس رخصة خروج.")
+        if row["status"]!="valid":
+            raise ValueError("لا يمكن تأكيد خروج فعلي لرخصة ملغاة أو أُغلقت بالعودة.")
+        if str(row["exit_executed_at"] or "").strip():
+            raise ValueError("تم تسجيل تنفيذ الخروج لهذه الرخصة مسبقًا.")
+        happened=now_iso()
+        changed=conn.execute(
+            "UPDATE records SET exit_executed_at=?,exit_executed_by=? WHERE id=? AND status='valid' AND TRIM(COALESCE(exit_executed_at,''))=''",
+            (happened,actor["id"],int(record_id))).rowcount
+        if changed!=1: raise ValueError("سُجل تنفيذ الخروج من جلسة أخرى؛ حدّث السجل.")
+        conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+                     (happened,actor["id"],"تأكيد تنفيذ خروج التلميذ عند الحاجب","record",str(record_id),
+                      f"الرخصة: {row['record_no']}؛ التلميذ: {row['student_name']}"))
+        updated=conn.execute("SELECT * FROM records WHERE id=?",(int(record_id),)).fetchone()
+    return updated
+
+
+def get_gatekeeper_log(user_id, date_from: str = "", date_to: str = "", state: str = "all") -> list[dict]:
+    """List exit permits with separate issued, actually-exited and returned events."""
+    require_user(user_id)
+    if state not in {"all","pending","executed","returned","cancelled"}:
+        raise ValueError("حالة سجل الحاجب غير صحيحة.")
+    first,last=str(date_from or "").strip(),str(date_to or "").strip()
+    for value in (first,last):
+        if value:
+            try: date.fromisoformat(value)
+            except ValueError as exc: raise ValueError("تاريخ سجل الحاجب غير صحيح؛ استعمل YYYY-MM-DD.") from exc
+    if first and last and last<first: raise ValueError("تاريخ النهاية يجب أن يكون بعد تاريخ البداية.")
+    issue="COALESCE(NULLIF(r.issued_at,''),r.created_at)"
+    where,params=["r.kind='exit_permit'"],[]
+    if first: where.append(f"substr({issue},1,10)>=?");params.append(first)
+    if last: where.append(f"substr({issue},1,10)<=?");params.append(last)
+    if state=="pending":where.append("r.status='valid' AND TRIM(COALESCE(r.exit_executed_at,''))=''")
+    elif state=="executed":where.append("r.status='valid' AND TRIM(COALESCE(r.exit_executed_at,''))<>''")
+    elif state=="returned":where.append("r.status='returned'")
+    elif state=="cancelled":where.append("r.status='cancelled'")
+    with db_connect() as conn:
+        rows=conn.execute(
+            f"""SELECT r.*,COALESCE(issuer.display_name,'غير معروف') AS issuer_name,
+                       COALESCE(executor.display_name,'—') AS exit_executor_name,
+                       COALESCE(returner.display_name,'—') AS returner_name
+                FROM records r LEFT JOIN users issuer ON issuer.id=r.user_id
+                LEFT JOIN users executor ON executor.id=r.exit_executed_by
+                LEFT JOIN users returner ON returner.id=r.returned_by
+                WHERE {' AND '.join(where)} ORDER BY {issue} DESC,r.id DESC LIMIT 2000""",
+            tuple(params)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def record_expiry_at(record) -> datetime | None:
+    """Return the two-hour expiry for entry permits; exceptional exits stay open until return."""
+    if not record or record["kind"] not in TIME_LIMITED_RECORD_KINDS:
+        return None
+    issued = str(record["issued_at"] or record["created_at"] or "").strip()
+    try:
+        parsed = datetime.strptime(issued, "%Y-%m-%d %H:%M:%S").astimezone()
+    except ValueError:
+        try:
+            parsed = datetime.fromisoformat(issued)
+            if parsed.tzinfo is None:
+                parsed = parsed.astimezone()
+        except ValueError:
+            return None
+    return parsed + timedelta(hours=RECORD_VALIDITY_HOURS)
+
+
+def record_is_expired(record, at: datetime | None = None) -> bool:
+    """Check expiry without deleting or mutating the historical record."""
+    expires = record_expiry_at(record)
+    if expires is None:
+        return False
+    current = at or datetime.now().astimezone()
+    if current.tzinfo is None:
+        current = current.astimezone()
+    return current >= expires
 
 
 def record_by_token(token: str) -> sqlite3.Row | None:
@@ -1441,6 +2126,313 @@ def compute_stats(today: date | None = None) -> dict:
     out["absence_totals"] = sorted(totals.values(), key=lambda t: (-t["days"], t["student_name"]))[:30]
     return out
 
+
+
+def create_statistics_report_pdf(dest_path, user_id) -> Path:
+    """Create a paginated A4-landscape statistical report, including expulsions by teacher.
+
+    The report deliberately contains operational counts only; it excludes guardian
+    national-ID values and other sensitive identity data.
+    """
+    actor = require_user(user_id)
+    stats = compute_stats()
+    from reportlab.pdfgen import canvas
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.units import mm
+    from reportlab.lib import colors
+
+    out = Path(dest_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    page_w, page_h = landscape(A4)
+    margin = 13 * mm
+    font = _font_setup()
+    report = canvas.Canvas(str(out), pagesize=(page_w, page_h), pageCompression=1)
+    report.setTitle(f"SchoolPass Statistics {stats['day']}")
+    report.setAuthor(APP_NAME)
+    generated_at = now_iso()
+    page_number = 0
+    y = 0.0
+
+    def visual(value):
+        return _arabic_visual(str(value if value is not None else '—'))
+
+    def footer():
+        report.setStrokeColor(colors.HexColor('#CAD5D2'))
+        report.setLineWidth(0.4)
+        report.line(margin, 9 * mm, page_w - margin, 9 * mm)
+        report.setFillColor(colors.HexColor('#647875'))
+        report.setFont(font, 7)
+        report.drawString(margin, 5 * mm, visual(f"صفحة {page_number}"))
+        report.drawRightString(page_w - margin, 5 * mm, visual(f"تاريخ الإنشاء: {generated_at}"))
+
+    def page_header():
+        nonlocal page_number, y
+        page_number += 1
+        report.setFillColor(colors.HexColor('#173D39'))
+        report.setFont(font, 14)
+        report.drawRightString(page_w - margin, page_h - 15 * mm, visual(setting('school_name', SCHOOL_NAME)))
+        report.setFillColor(colors.HexColor('#1B655C'))
+        report.setFont(font, 11)
+        report.drawRightString(page_w - margin, page_h - 22 * mm, visual('التقرير الإحصائي الشامل — SchoolPass 4.6.1'))
+        report.setFillColor(colors.HexColor('#647875'))
+        report.setFont(font, 8)
+        report.drawRightString(page_w - margin, page_h - 28 * mm,
+                               visual(f"اليوم: {stats['day']} | الشهر: {stats['month']} | آخر 7 أيام تبدأ: {stats['week_start']}"))
+        report.setStrokeColor(colors.HexColor('#78A9A0'))
+        report.setLineWidth(0.8)
+        report.line(margin, page_h - 32 * mm, page_w - margin, page_h - 32 * mm)
+        y = page_h - 39 * mm
+
+    def section(title):
+        nonlocal y
+        if y < 22 * mm:
+            footer()
+            report.showPage()
+            page_header()
+        report.setFillColor(colors.HexColor('#E8F1EF'))
+        report.roundRect(margin, y - 6.5 * mm, page_w - 2 * margin, 7 * mm, 2 * mm, stroke=0, fill=1)
+        report.setFillColor(colors.HexColor('#174E48'))
+        report.setFont(font, 9)
+        report.drawRightString(page_w - margin - 3 * mm, y - 4.5 * mm, visual(title))
+        y -= 11 * mm
+
+    def line(text, size=7.6, indent=0):
+        nonlocal y
+        parts = _wrap_to_width(str(text), font, size, page_w - 2 * margin - 6 * mm - indent)
+        line_gap = 4.7 * mm
+        for part in parts:
+            if y < 13 * mm + line_gap:
+                footer()
+                report.showPage()
+                page_header()
+            report.setFillColor(colors.HexColor('#263B39'))
+            report.setFont(font, size)
+            report.drawRightString(page_w - margin - 3 * mm - indent, y, visual(part))
+            y -= line_gap
+        y -= 1.0 * mm
+
+    page_header()
+    section('المؤشرات الرئيسية')
+    metrics = [
+        f"التلاميذ النشطون: {stats['active_students']}",
+        f"عمليات اليوم: {stats['today_total']} — تلاميذ مختلفون: {stats['today_unique_students']}",
+        f"عمليات آخر 7 أيام: {stats['week_total']} — تلاميذ مختلفون: {stats['week_unique_students']}",
+        f"عمليات الشهر: {stats['month_total']} — تلاميذ مختلفون: {stats['month_unique_students']}",
+        f"رخص الخروج المفتوحة التي لم تُسجل عودتها: {stats['open_exits']}",
+    ]
+    for item in metrics:
+        line(item, 8.2)
+
+    section('حالات الطرد من الحصة حسب الأستاذ — الشهر الحالي')
+    if stats['expulsion_by_teacher']:
+        for item in stats['expulsion_by_teacher']:
+            line(f"{item['teacher']} — {item['count']} حالة طرد — {item['student_count']} تلميذًا مختلفًا — الأسماء: {', '.join(item['students']) or '—'}")
+    else:
+        line('لا توجد حالات طرد مسجلة خلال الشهر الحالي.')
+
+    sections = [
+        ('عمليات الشهر حسب القسم', [f"{item['class_name']} — {kind_label(item['kind'])}: {item['n']}" for item in stats['by_class']]),
+        ('عمليات الشهر حسب المشرف', [f"{item['supervisor']} — {kind_label(item['kind'])}: {item['n']}" for item in stats['by_supervisor']]),
+        ('عمليات اليوم حسب النوع والحالة', [f"{kind_label(item['kind'])} — {status_label(item['status'])}: {item['n']}" for item in stats['today_by_kind']]),
+        ('عمليات آخر 7 أيام حسب النوع والحالة', [f"{kind_label(item['kind'])} — {status_label(item['status'])}: {item['n']}" for item in stats['week_by_kind']]),
+        ('عمليات الشهر حسب النوع والحالة', [f"{kind_label(item['kind'])} — {status_label(item['status'])}: {item['n']}" for item in stats['month_by_kind']]),
+        ('أكثر أسباب العمليات المسجلة', [f"{kind_label(item['kind'])} — {item['reason']}: {item['n']}" for item in stats['by_reason']]),
+        ('فترات الغياب التراكمية المدخلة يدويًا', [f"{item['student_name']} — {item['class_name']}: {item['n']} فترة، {item['days']} يومًا" for item in stats['absence_totals']]),
+        ('السجلات الملغاة خلال الشهر', [f"{item['record_no']} — {item['student_name']} — {item['class_name']} — {item['cancelled_at'] or '—'} — السبب: {item['cancelled_reason'] or '—'} — ألغاه: {item['cancelled_by'] or '—'}" for item in stats['cancellations']]),
+    ]
+    for title, values in sections:
+        section(title)
+        if values:
+            for value in values:
+                line(value)
+        else:
+            line('لا توجد بيانات في هذا القسم.')
+
+    if y < 22 * mm:
+        footer()
+        report.showPage()
+        page_header()
+    report.setFillColor(colors.HexColor('#647875'))
+    report.setFont(font, 7)
+    report.drawRightString(page_w - margin, y - 2 * mm,
+                           visual(f"أُعد التقرير بواسطة: {actor['display_name']} — استنادًا إلى سجلات SchoolPass."))
+    footer()
+    report.save()
+    audit(actor['id'], 'إنشاء التقرير الإحصائي الشامل PDF', 'report', out.name,
+          f"اليوم {stats['day']}؛ الشهر {stats['month']}؛ حالات الطرد حسب الأستاذ: {sum(x['count'] for x in stats['expulsion_by_teacher'])}")
+    return out
+
+
+
+def create_student_history_report_pdf(dest_path, student_id: int, user_id) -> Path:
+    """Create a printable A4-landscape student history report without full guardian IDs."""
+    actor = require_user(user_id)
+    with db_connect() as conn:
+        student_row = conn.execute("SELECT * FROM students WHERE id=?", (int(student_id),)).fetchone()
+        if not student_row:
+            raise ValueError("التلميذ غير موجود أو تم حذفه من القائمة.")
+        student = dict(student_row)
+        records = [dict(row) for row in conn.execute(
+            "SELECT r.*,u.display_name AS supervisor FROM records r "
+            "LEFT JOIN users u ON u.id=r.user_id WHERE r.student_key=? "
+            "ORDER BY COALESCE(NULLIF(r.issued_at,''),r.created_at),r.id",
+            (student["student_key"],)).fetchall()]
+
+    from reportlab.pdfgen import canvas
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.units import mm
+    from reportlab.lib import colors
+
+    out = Path(dest_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    page_w, page_h = landscape(A4)
+    margin = 14 * mm
+    font = _font_setup()
+    report = canvas.Canvas(str(out), pagesize=(page_w, page_h), pageCompression=1)
+    report.setTitle(f"SchoolPass Student History {student['student_key']}")
+    report.setAuthor(APP_NAME)
+    page_number = 0
+    y = 0.0
+    generated_at = now_iso()
+    name = student_name(student)
+    active_records = [r for r in records if r["status"] != "cancelled"]
+    late_count = sum(r["kind"] == "late" for r in active_records)
+    absence_rows = [r for r in active_records if r["kind"] == "absence_return"]
+    absence_days_total = 0
+    for row in absence_rows:
+        try:
+            absence_days_total += max(0, int(json.loads(row.get("details_json") or "{}").get("days_count", 0) or 0))
+        except (TypeError, ValueError, json.JSONDecodeError):
+            pass
+    exit_rows = [r for r in active_records if r["kind"] == "exit_permit"]
+    open_exits = sum(r["status"] == "valid" for r in exit_rows)
+    expulsion_count = 0
+    for row in active_records:
+        if row["kind"] != "special_entry":
+            continue
+        try:
+            if json.loads(row.get("details_json") or "{}").get("entry_reason") == "class_expulsion":
+                expulsion_count += 1
+        except (TypeError, json.JSONDecodeError):
+            pass
+
+    def visual(value):
+        return _arabic_visual(str(value if value is not None else "—"))
+
+    def footer():
+        report.setStrokeColor(colors.HexColor("#CAD5D2"))
+        report.setLineWidth(0.4)
+        report.line(margin, 9 * mm, page_w - margin, 9 * mm)
+        report.setFillColor(colors.HexColor("#647875"))
+        report.setFont(font, 7)
+        report.drawString(margin, 5 * mm, visual(f"صفحة {page_number}"))
+        report.drawRightString(page_w - margin, 5 * mm, visual(f"تاريخ الإنشاء: {generated_at}"))
+
+    def page_header():
+        nonlocal page_number, y
+        page_number += 1
+        report.setFillColor(colors.HexColor("#173D39"))
+        report.setFont(font, 14)
+        report.drawRightString(page_w - margin, page_h - 14 * mm, visual(setting("school_name", SCHOOL_NAME)))
+        report.setFillColor(colors.HexColor("#1B655C"))
+        report.setFont(font, 11)
+        report.drawRightString(page_w - margin, page_h - 21 * mm, visual("الملف التاريخي الشامل للتلميذ"))
+        report.setFillColor(colors.HexColor("#263B39"))
+        report.setFont(font, 8.5)
+        info_lines = _wrap_to_width(f"التلميذ: {name}", font, 8.5, page_w - 2 * margin)
+        info_lines.extend(_wrap_to_width(
+            f"رقم التعريف: {student['student_key']} | القسم: {student['class_name']} | الحالة: {'نشط' if student['active'] else 'غير نشط'}",
+            font, 8.5, page_w - 2 * margin))
+        info_y = page_h - 29 * mm
+        for info_line in info_lines:
+            report.drawRightString(page_w - margin, info_y, visual(info_line))
+            info_y -= 4.5 * mm
+        rule_y = info_y - 1.5 * mm
+        report.setStrokeColor(colors.HexColor("#78A9A0"))
+        report.setLineWidth(0.8)
+        report.line(margin, rule_y, page_w - margin, rule_y)
+        y = rule_y - 8 * mm
+
+    def ensure_space(required=6 * mm):
+        nonlocal y
+        if y - required < 13 * mm:
+            footer()
+            report.showPage()
+            page_header()
+
+    def write_line(text, size=7.5, indent=0):
+        nonlocal y
+        lines = _wrap_to_width(str(text), font, size, page_w - 2 * margin - indent)
+        for part in lines:
+            ensure_space(5 * mm)
+            report.setFillColor(colors.HexColor("#263B39"))
+            report.setFont(font, size)
+            report.drawRightString(page_w - margin - indent, y, visual(part))
+            y -= 4.7 * mm
+
+    page_header()
+    report.setFillColor(colors.HexColor("#E8F1EF"))
+    report.roundRect(margin, y - 7 * mm, page_w - 2 * margin, 8 * mm, 2 * mm, stroke=0, fill=1)
+    report.setFillColor(colors.HexColor("#174E48"))
+    report.setFont(font, 9)
+    report.drawRightString(page_w - margin - 3 * mm, y - 4.5 * mm, visual("ملخص الملف"))
+    y -= 14 * mm
+    for metric in (
+        f"إجمالي العمليات: {len(records)} — العمليات غير الملغاة: {len(active_records)}",
+        f"مرات التأخر: {late_count} — مرات العودة بعد الغياب: {len(absence_rows)} — أيام الغياب المدخلة: {absence_days_total}",
+        f"حالات الدخول الخاص/الطرد: {sum(r['kind'] == 'special_entry' for r in active_records)} — حالات الطرد المسجلة: {expulsion_count}",
+        f"تصاريح الخروج: {len(exit_rows)} — تصاريح خروج لم تُسجل عودتها: {open_exits}",
+    ):
+        write_line(metric, 8)
+
+    ensure_space(12 * mm)
+    report.setFillColor(colors.HexColor("#E8F1EF"))
+    report.roundRect(margin, y - 7 * mm, page_w - 2 * margin, 8 * mm, 2 * mm, stroke=0, fill=1)
+    report.setFillColor(colors.HexColor("#174E48"))
+    report.setFont(font, 9)
+    report.drawRightString(page_w - margin - 3 * mm, y - 4.5 * mm, visual("السجل الزمني الكامل"))
+    y -= 14 * mm
+
+    if not records:
+        write_line("لا توجد عمليات مسجلة لهذا التلميذ.", 8)
+    for index, row in enumerate(records, 1):
+        try:
+            details = json.loads(row.get("details_json") or "{}")
+        except (TypeError, json.JSONDecodeError):
+            details = {}
+        record_title = f"{index}. {row.get('record_no') or '—'} — {kind_label(row['kind'])} — {status_label(row['status'])}"
+        base_lines = [
+            record_title,
+            f"التاريخ والوقت: {row.get('issued_at') or row.get('created_at') or '—'} | المشرف: {row.get('supervisor') or '—'}",
+            f"السبب: {row.get('reason') or '—'}",
+        ]
+        if row["kind"] == "absence_return":
+            base_lines.append(f"بداية الغياب: {details.get('absence_start', '—')} | تاريخ العودة: {details.get('return_date', '—')} | أيام الغياب (دون يوم العودة): {details.get('days_count', '—')}")
+        if row["kind"] == "special_entry" and details.get("entry_reason") == "class_expulsion":
+            base_lines.append(f"الأستاذ الذي قام بالطرد: {details.get('expelling_teacher', '—')} | المادة: {details.get('subject', '—')}")
+        if row["kind"] == "exit_permit":
+            base_lines.append(f"ولي الأمر: {details.get('guardian_name', '—')} | صلة القرابة: {details.get('relationship', '—')} | آخر أربعة أرقام من الهوية: {details.get('national_id_last4', '—')}")
+        if row["kind"] == "exit_return":
+            base_lines.append(f"مرجع تصريح الخروج: {details.get('permit_no', '—')}")
+        if row["status"] == "cancelled":
+            base_lines.append(f"سبب الإلغاء: {row.get('cancelled_reason') or '—'} | تاريخ الإلغاء: {row.get('cancelled_at') or '—'}")
+        ensure_space(9 * mm)
+        report.setFillColor(colors.HexColor("#F0F5F3" if row["status"] != "cancelled" else "#F9EEEE"))
+        report.roundRect(margin, y - 3 * mm, page_w - 2 * margin, 5 * mm, 1.5 * mm, stroke=0, fill=1)
+        y -= 1.5 * mm
+        for text in base_lines:
+            write_line(text, 7.2, indent=2 * mm)
+        y -= 2 * mm
+
+    ensure_space(8 * mm)
+    report.setFillColor(colors.HexColor("#647875"))
+    report.setFont(font, 7)
+    report.drawRightString(page_w - margin, y, visual(f"أُعد التقرير بواسطة: {actor['display_name']} — لا يتضمن أرقام الهوية الوطنية كاملة."))
+    footer()
+    report.save()
+    audit(actor["id"], "إنشاء الملف التاريخي للتلميذ PDF", "student", student["student_key"],
+          f"{len(records)} عملية؛ {absence_days_total} يوم غياب مدخل يدويًا")
+    return out
 
 def csv_safe(value):
     """Neutralise spreadsheet formulas (CSV injection) in exported text."""
@@ -1902,7 +2894,7 @@ def set_print_mode_as(actor, mode: str) -> None:
     audit(admin["id"], "تثبيت الطباعة عبر معاينة PDF", "settings", "print_mode", "open")
 
 
-def save_preferences_as(actor, school_name: str, primary: str, secondary: str,
+def save_preferences_as(actor, school_name: str, host: str, primary: str, secondary: str,
                         late_alert_threshold: int = 3, external_backup_path: str = "",
                         rtl_shaping_enabled: bool = True) -> None:
     """Validate and save all administrator preferences atomically, with one audit event per setting."""
@@ -1960,58 +2952,41 @@ def save_preferences_as(actor, school_name: str, primary: str, secondary: str,
                          (now_iso(), admin["id"], action, "settings", key, f"{desc}: {value}"))
 
 
-# ----------------------------------------------------------------------------- static QR data
-def qr_payload(row) -> str:
-    """Build a self-contained offline QR payload with permit-specific validity rules.
+def qr_payload(record) -> str:
+    """Compact offline QR data: reference, kind, issue time and expiry only.
 
-    Entry permits expire two hours after issue. An exceptional exit stays open until
-    the school records the student's return. A QR printed earlier is a snapshot:
-    it cannot learn about a later cancellation/return without querying the local DB.
+    No network address, guardian data, reason, cancellation state or live status is
+    encoded. A phone can compare the issue/expiry times without contacting a server.
     """
-    issued_text = str(row["issued_at"] or row["created_at"] or "").strip()
+    issued_raw = str(record["issued_at"] or record["created_at"] or "").strip()
     try:
-        issued = datetime.fromisoformat(issued_text)
-        issued = issued.astimezone()
-    except (TypeError, ValueError):
-        raise ValueError("توقيت إصدار الرخصة غير صالح؛ لا يمكن إنشاء رمز تحقق موثوق.")
-    kind = str(row["kind"] or "")
-    status = str(row["status"] or "valid")
-    timed_entry = kind in ("late", "absence_return", "special_entry")
-    if timed_entry:
-        expires = issued + timedelta(hours=QR_VALIDITY_HOURS)
-        expiry_line = f"انتهاء: {expires.isoformat(timespec='seconds')}"
-        validity_line = f"صلاحية: ساعتان من وقت الإصدار ({QR_VALIDITY_HOURS}h)"
-        verification_line = "التحقق الزمني: قارن الساعة المحلية بوقت الإصدار والانتهاء."
-    elif kind == "exit_permit":
-        expiry_line = "انتهاء: عند تسجيل عودة التلميذ إلى المؤسسة"
-        validity_line = "الصلاحية: مفتوحة حتى تسجيل العودة أو إلغاء الرخصة"
-        verification_line = "تنبيه: الرمز المطبوع لقطة وقت الإصدار ولا يتحدث تلقائيًا بعد العودة أو الإلغاء."
-    else:
-        expiry_line = "انتهاء: لا ينطبق — إيصال إثبات عودة"
-        validity_line = "النوع: إثبات تسجيل العودة"
-        verification_line = "هذا الإيصال يثبت حدث العودة المسجل في المؤسسة."
-    if status == "cancelled":
-        state = "ملغاة عند الطباعة"
-    elif status == "returned":
-        state = "عودة مسجلة عند الطباعة"
-    else:
-        state = "سارية عند الطباعة" if timed_entry else ("مفتوحة عند الطباعة" if kind == "exit_permit" else "مسجلة")
-    lines = [
-        "SchoolPass",
-        f"رقم: {row['record_no']}",
-        f"النوع: {kind_label(kind)}",
-        f"التلميذ: {row['student_name']}",
-        f"القسم: {row['class_name']}",
-        f"إصدار: {issued.isoformat(timespec='seconds')}",
-        expiry_line,
-        validity_line,
-        f"الحالة: {state}",
-        verification_line,
-    ]
-    returned_at = str(row["returned_at"] or "").strip()
-    if returned_at:
-        lines.append(f"وقت العودة: {returned_at}")
-    return "\n".join(lines)
+        issued_dt = datetime.strptime(issued_raw, "%Y-%m-%d %H:%M:%S")
+        issued = issued_dt.strftime("%Y-%m-%dT%H:%M:%S")
+    except ValueError:
+        try:
+            issued_dt = datetime.fromisoformat(issued_raw)
+            issued = issued_dt.strftime("%Y-%m-%dT%H:%M:%S")
+        except ValueError:
+            issued = "UNKNOWN"
+
+    kind_codes = {
+        "late": "LATE",
+        "absence_return": "ABSENCE-RETURN",
+        "special_entry": "SPECIAL",
+        "exit_permit": "EXIT",
+        "exit_return": "EXIT-RETURN",
+    }
+    expires = record_expiry_at(record)
+    expiry_text = expires.strftime("%Y-%m-%dT%H:%M:%S") if expires else (
+        "OPEN" if record["kind"] == "exit_permit" else "UNKNOWN"
+    )
+    return "|".join((
+        "SP1",
+        str(record["record_no"]),
+        kind_codes.get(record["kind"], "OTHER"),
+        issued,
+        expiry_text,
+    ))
 
 
 # ----------------------------------------------------------------------------- A6 PDF
@@ -2055,7 +3030,35 @@ def _arabic_visual(text: str) -> str:
         from bidi.algorithm import get_display
     except ImportError:  # pragma: no cover
         from bidi import get_display
-    return get_display(arabic_reshaper.reshape(value), base_dir="R")
+
+    # Hyphens, slashes and colons can be treated as neutral separators by the
+    # Unicode bidi algorithm. In an RTL sentence that may visually reverse a
+    # numeric date such as 04-11-2026 into 2026-11-04. Hold complete LTR tokens
+    # while shaping the Arabic sentence, then restore them unchanged.
+    held_tokens: list[tuple[str, str]] = []
+
+    def hold_numeric_token(match):
+        number = len(held_tokens)
+        suffix = ""
+        while True:
+            suffix = chr(ord("A") + number % 26) + suffix
+            number //= 26
+            if number == 0:
+                break
+        token = f"SCHOOLPASSNUMTOKEN{suffix}"
+        while token in value:
+            token += "X"
+        held_tokens.append((token, match.group(0)))
+        return token
+
+    ltr_numeric = re.compile(
+        r"(?<![A-Za-z0-9])(?:[A-Za-z]{1,12}[-_/])?[0-9]+(?:[-/:.][0-9]+)+(?:[A-Za-z]{0,8})?(?![A-Za-z0-9])"
+    )
+    protected = ltr_numeric.sub(hold_numeric_token, value)
+    displayed = get_display(arabic_reshaper.reshape(protected), base_dir="R")
+    for token, original in held_tokens:
+        displayed = displayed.replace(token, original)
+    return displayed
 
 
 def _text_width(text: str, font: str, size: float) -> float:
@@ -2097,11 +3100,28 @@ def _academic_year(value: datetime | None = None) -> str:
     return f"{start}/{start + 1}"
 
 
-def _draw_entry_page(c, row, details: dict, reprint: bool, font: str, school: str, reprint_at: str = "") -> None:
-    """Premium A6 entry permit; follows the approved exit-permit visual language.
+def _draw_admin_signature_box(c, x: float, y: float, font: str, border_color: tuple[float, float, float],
+                              line_color: tuple[float, float, float], *,
+                              width: float = 48.0 * MM, height: float = 32.0 * MM) -> None:
+    """Draw a larger blank area reserved for the school's physical stamp and signature."""
+    c.saveState()
+    c.setStrokeColorRGB(*border_color)
+    c.setLineWidth(0.9)
+    c.roundRect(x, y, width, height, 1.7 * MM, stroke=1, fill=0)
+    c.setFillColorRGB(*border_color)
+    c.setFont(font, 8.0)
+    c.drawCentredString(x + width / 2, y + height - 7.0 * MM, _arabic_visual("ختم الإدارة"))
+    c.setStrokeColorRGB(*line_color)
+    c.setLineWidth(0.55)
+    c.line(x + 4.0 * MM, y + 5.5 * MM, x + width - 4.0 * MM, y + 5.5 * MM)
+    c.restoreState()
 
-    This renderer is intentionally isolated from the exit-permit renderer below:
-    the approved exceptional-exit design remains byte-for-byte untouched.
+
+def _draw_entry_page(c, row, details: dict, reprint: bool, font: str, school: str, reprint_at: str = "") -> None:
+    """Premium A6 entry permit with its dedicated information layout.
+
+    The shared administration signature component is used by both entry and exit
+    permits so the handwritten authorization area stays consistent.
     """
     from reportlab.lib.utils import ImageReader
 
@@ -2128,7 +3148,6 @@ def _draw_entry_page(c, row, details: dict, reprint: bool, font: str, school: st
         str(details.get("entry_reason_label", "رخصة دخول لحالة خاصة")) if is_special else
         "إثبات عودة من خروج استثنائي"
     )
-    signature = hashlib.sha256(str(row["qr_token"]).encode("utf-8")).hexdigest()[:12].upper()
     issuer = "الإدارة"
     if row["user_id"] is not None:
         user = get_user(row["user_id"])
@@ -2196,14 +3215,26 @@ def _draw_entry_page(c, row, details: dict, reprint: bool, font: str, school: st
     c.setFont(font, 6.8)
     c.drawRightString(right - 2.2 * mm, student_top - 3.8 * mm, _arabic_visual("اسم التلميذ"))
     c.setFillColorRGB(*ink)
-    c.setFont(font, 12.0)
-    name_lines = _wrap_to_width(str(row["student_name"] or "—"), font, 12.0, usable - 5.0 * mm)
+    name_size = 14.4
+    name_text = str(row["student_name"] or "—")
+    while name_size > 10.8 and _text_width(name_text, font, name_size) > usable - 8.0 * mm:
+        name_size -= 0.3
+    name_lines = _wrap_to_width(name_text, font, name_size, usable - 8.0 * mm)
+    # Use the same centered name position on every entry permit, with a subtle
+    # text overprint to produce a bold effect even when only the regular Arabic
+    # font is bundled with the Windows installer.
+    def draw_student_name(value, baseline, size):
+        visual = _arabic_visual(value)
+        c.setFont(font, size)
+        c.drawCentredString(W / 2 - 0.10 * mm, baseline, visual)
+        c.drawCentredString(W / 2 + 0.10 * mm, baseline, visual)
+        c.drawCentredString(W / 2, baseline, visual)
     if len(name_lines) == 1:
-        c.drawRightString(right - 2.2 * mm, student_bottom + 2.4 * mm, _arabic_visual(name_lines[0]))
+        draw_student_name(name_lines[0], student_bottom + 2.4 * mm, name_size)
     else:
-        c.setFont(font, 9.8)
-        c.drawRightString(right - 2.2 * mm, student_bottom + 1.8 * mm, _arabic_visual(name_lines[0]))
-        c.drawRightString(right - 2.2 * mm, student_bottom + 5.4 * mm, _arabic_visual(name_lines[1]))
+        two_line_size = min(10.8, name_size)
+        draw_student_name(name_lines[0], student_bottom + 1.8 * mm, two_line_size)
+        draw_student_name(name_lines[1], student_bottom + 5.4 * mm, two_line_size)
 
     # Two equal information tiles; entry time is deliberately larger and dominant.
     tile_y = student_bottom - 3.0 * mm
@@ -2219,8 +3250,11 @@ def _draw_entry_page(c, row, details: dict, reprint: bool, font: str, school: st
     c.setFont(font, 7.0)
     c.drawCentredString(right_x + tile_w / 2, tile_y - 3.3 * mm, _arabic_visual("وقت الدخول"))
     c.setFillColorRGB(*green)
-    c.setFont(font, 13.0)
-    c.drawCentredString(right_x + tile_w / 2, tile_y - 9.0 * mm, _arabic_visual(issue_time))
+    c.setFont(font, 17.0)
+    time_visual = _arabic_visual(issue_time)
+    # Draw once: offset overprinting made the printed time visually heavier but
+    # duplicated digits in PDF text extraction and could reduce print clarity.
+    c.drawCentredString(right_x + tile_w / 2, tile_y - 9.2 * mm, time_visual)
     c.setFillColorRGB(*dark_muted)
     c.setFont(font, 7.0)
     c.drawCentredString(left_x + tile_w / 2, tile_y - 3.3 * mm, _arabic_visual("القسم"))
@@ -2277,15 +3311,15 @@ def _draw_entry_page(c, row, details: dict, reprint: bool, font: str, school: st
         c.roundRect(margin, y_bottom, usable, row_h - 0.6 * mm, 0.7 * mm, stroke=0, fill=1)
         c.setFillColorRGB(*dark_muted)
         baseline = y_top - 2.35 * mm
-        label_size = 6.2 if row_h <= 5.2 * mm else 6.8
-        value_size = 6.6 if row_h <= 5.2 * mm else 7.6
+        label_size = 6.5 if row_h <= 5.2 * mm else 7.2
+        value_size = 6.9 if row_h <= 5.2 * mm else 8.1
         if not label_b:
             # Full-width field for long reason / guardian details; reduce the
             # font slightly rather than silently dropping the end of a value.
             c.setFillColorRGB(*dark_muted)
             c.setFont(font, label_size)
             c.drawRightString(right - 1.8 * mm, baseline, _arabic_visual(label_a + ":"))
-            value_font = 7.0 if row_h > 5.2 * mm else 6.1
+            value_font = 7.4 if row_h > 5.2 * mm else 6.3
             max_value_w = usable - 24 * mm
             while value_font > 5.2 and _text_width(value_a, font, value_font) > max_value_w:
                 value_font -= 0.2
@@ -2314,10 +3348,10 @@ def _draw_entry_page(c, row, details: dict, reprint: bool, font: str, school: st
             c.setFont(font, value_b_font)
             c.drawRightString(left_cell_right - 18.0 * mm, baseline, _arabic_visual(value_b))
 
-    # QR and signature/stamp area intentionally matches the approved exit slip.
+    # QR verification remains separate from the handwritten administration signature area.
     qr_x, qr_y, qr_size = margin + 1.0 * mm, 8.0 * mm, 27.0 * mm
     import qrcode
-    qr = qrcode.QRCode(version=None, error_correction=qrcode.constants.ERROR_CORRECT_M, box_size=6, border=2)
+    qr = qrcode.QRCode(version=None, error_correction=qrcode.constants.ERROR_CORRECT_Q, box_size=8, border=4)
     qr.add_data(qr_payload(row))
     qr.make(fit=True)
     img = qr.make_image(fill_color="black", back_color="white").convert("RGB")
@@ -2328,24 +3362,11 @@ def _draw_entry_page(c, row, details: dict, reprint: bool, font: str, school: st
                 preserveAspectRatio=True, mask="auto")
     c.setFillColorRGB(*dark_muted)
     c.setFont(font, 5.1)
-    c.drawCentredString(qr_x + qr_size / 2, qr_y - 2.0 * mm, _arabic_visual("امسح للتحقق"))
+    c.drawCentredString(qr_x + qr_size / 2, qr_y - 2.0 * mm, _arabic_visual("رمز وقت الإصدار والانتهاء فقط"))
 
-    sx, sy = W - margin - 34 * mm, 9.0 * mm
-    c.setStrokeColorRGB(*green)
-    c.setLineWidth(0.6)
-    c.roundRect(sx, sy, 32 * mm, 22 * mm, 1.2 * mm, stroke=1, fill=0)
-    c.setFillColorRGB(*green)
-    c.setFont(font, 6.3)
-    c.drawCentredString(sx + 16 * mm, sy + 16.5 * mm, _arabic_visual("توقيع الإدارة"))
-    c.setStrokeColorRGB(*line)
-    c.line(sx + 3 * mm, sy + 6.7 * mm, sx + 29 * mm, sy + 6.7 * mm)
-    c.setFillColorRGB(*dark_muted)
-    c.setFont(font, 5.4)
-    c.drawCentredString(sx + 16 * mm, sy + 2.8 * mm, _arabic_visual("ختم المؤسسة"))
-
-    c.setFillColorRGB(*dark_muted)
-    c.setFont(font, 5.0)
-    c.drawRightString(right, 3.5 * mm, _arabic_visual(f"توقيع رقمي: {signature}"))
+    signature_w, signature_h = 48.0 * mm, 32.0 * mm
+    sx, sy = right - signature_w, 3.5 * mm
+    _draw_admin_signature_box(c, sx, sy, font, green, line, width=signature_w, height=signature_h)
     if cancelled:
         c.saveState()
         c.translate(W / 2, H / 2)
@@ -2390,7 +3411,7 @@ def _draw_page(c, row, details: dict, copy_type: str | None, reprint: bool, font
     c.setFillColorRGB(0.055, 0.31, 0.53)
     c.roundRect(margin + 2 * MM, H - 36.5 * MM, usable - 4 * MM, 8.2 * MM, 1.7 * MM, stroke=0, fill=1)
     c.setFillColorRGB(1, 1, 1)
-    c.setFont(font, 10.0)
+    c.setFont(font, 10.8)
     c.drawCentredString(W / 2, H - 33.6 * MM, _arabic_visual(kind_label(row["kind"])))
     c.restoreState()
     y = H - 41.5 * MM
@@ -2434,11 +3455,11 @@ def _draw_page(c, row, details: dict, copy_type: str | None, reprint: bool, font
     if audit_user:
         items.append((f"المشرف: {audit_user}", 7.2, 4.1, False))
     if copy_type:
-        items.append((f"النسخة: {copy_type}", 6.6, 3.8, False))
+        items.append((f"النسخة: {copy_type}", 9.6, 5.2, False))
 
     # --- bottom zones
-    qr_x, qr_y, qr_size = margin, 8 * MM, 27.0 * MM
-    box_bottom = 36 * MM  # warning box (permits) sits above QR/stamp
+    qr_x, qr_y, qr_size = margin, 8 * MM, 27 * MM
+    box_bottom = 36 * MM  # warning box is reserved above the QR and signature zones
     warn_lines: list[str] = []
     warn_gap = 3.15 * MM
     if row["kind"] == "exit_permit":
@@ -2451,7 +3472,7 @@ def _draw_page(c, row, details: dict, copy_type: str | None, reprint: bool, font
     def build(scale: float, max_reason_lines: int):
         out = []
         for text, size, gap, red in items:
-            s = size * scale * 1.12
+            s = size * scale * 1.16
             lines = _wrap_to_width(text, font, s, usable)
             if text.startswith(("السبب:", "سبب الإلغاء:")) and len(lines) > max_reason_lines:
                 lines = lines[:max_reason_lines]
@@ -2466,6 +3487,15 @@ def _draw_page(c, row, details: dict, copy_type: str | None, reprint: bool, font
     else:
         raise ValueError("بيانات الرخصة طويلة جدًا ولا تتسع في ورقة A6؛ اختصر السبب أو اسم ولي الأمر.")
     for idx, (text, size, gap, red) in enumerate(built):
+        if text.startswith("النسخة:"):
+            c.setFillColorRGB(0.91, 0.95, 0.98)
+            c.roundRect(margin + 0.7 * MM, y - 2.1 * MM, usable - 1.4 * MM, 5.5 * MM,
+                        1.0 * MM, stroke=0, fill=1)
+            c.setFillColorRGB(0.055, 0.22, 0.39)
+            c.setFont(font, size)
+            c.drawCentredString(W / 2, y - 0.15 * MM, _arabic_visual(text))
+            y -= gap * MM
+            continue
         # Soft alternating information rows improve scanning without wasting A6 space.
         row_h = max(3.0 * MM, gap * MM * 0.82)
         if idx % 2 == 0 and not red:
@@ -2474,13 +3504,18 @@ def _draw_page(c, row, details: dict, copy_type: str | None, reprint: bool, font
                         0.7 * MM, stroke=0, fill=1)
         c.setFillColorRGB(0.72, 0.05, 0.08) if red else c.setFillColorRGB(0.055, 0.16, 0.27)
         c.setFont(font, size)
-        c.drawRightString(x_right - 1.4 * MM, y, _arabic_visual(text))
+        if text.startswith("التلميذ: "):
+            # Slight overprint increases visual weight while preserving the existing A6 layout.
+            c.drawRightString(x_right - 1.30 * MM, y, _arabic_visual(text))
+            c.drawRightString(x_right - 1.10 * MM, y, _arabic_visual(text))
+        else:
+            c.drawRightString(x_right - 1.4 * MM, y, _arabic_visual(text))
         y -= gap * MM
     c.setFillColorRGB(0, 0, 0)
 
-    # --- Static QR payload: embedded permit details and issue/expiry times only.
+    # --- Compact offline QR with issue/expiry data only — never print a permit without QR
     import qrcode
-    qr = qrcode.QRCode(version=None, error_correction=qrcode.constants.ERROR_CORRECT_M, box_size=6, border=2)
+    qr = qrcode.QRCode(version=None, error_correction=qrcode.constants.ERROR_CORRECT_Q, box_size=8, border=4)
     qr.add_data(qr_payload(row))
     qr.make(fit=True)
     img = qr.make_image(fill_color="black", back_color="white").convert("RGB")
@@ -2491,18 +3526,13 @@ def _draw_page(c, row, details: dict, copy_type: str | None, reprint: bool, font
     c.setFont(font, 5.6)
     c.drawString(qr_x, qr_y - 2.6 * MM, "SchoolPass " + row["record_no"])
 
-    # --- stamp box
-    sx, sy = W - margin - 32 * MM, 9 * MM
-    c.setStrokeColorRGB(0.22, 0.48, 0.70)
-    c.setLineWidth(0.55)
-    c.roundRect(sx, sy, 30 * MM, 22 * MM, 1.2 * MM, stroke=1, fill=0)
-    c.setFillColorRGB(0.08, 0.25, 0.42)
-    c.setFont(font, 6.2)
-    c.drawCentredString(sx + 15 * MM, sy + 16.5 * MM, _arabic_visual("ختم المؤسسة"))
-    c.setStrokeColorRGB(0.55, 0.62, 0.69)
-    c.line(sx + 3 * MM, sy + 6 * MM, sx + 27 * MM, sy + 6 * MM)
-    c.setFont(font, 5.3)
-    c.drawCentredString(sx + 15 * MM, sy + 2.7 * MM, _arabic_visual("إمضاء المسؤول"))
+    # --- larger area reserved for the school's physical administration stamp.
+    signature_w, signature_h = 48.0 * MM, 32.0 * MM
+    sx, sy = x_right - signature_w, 3.5 * MM
+    _draw_admin_signature_box(
+        c, sx, sy, font, (0.08, 0.25, 0.42), (0.55, 0.62, 0.69),
+        width=signature_w, height=signature_h,
+    )
     c.setFillColorRGB(0, 0, 0)
 
     # --- notice box (exit permit)
@@ -2536,7 +3566,7 @@ def _draw_page(c, row, details: dict, copy_type: str | None, reprint: bool, font
 
 
 def _render_record_page(c, row, details: dict, copy_type: str | None, reprint: bool, font: str, school: str, reprint_at: str = "") -> None:
-    """Route special entry slips to the dedicated A6 entry renderer without modifying the approved exit artwork."""
+    """Route entry slips to their dedicated layout; exit permits retain the required two-copy flow."""
     if row["kind"] == "special_entry":
         _draw_entry_page(c, row, details, reprint, font, school, reprint_at)
     else:
@@ -2566,33 +3596,32 @@ def create_pdf(record_id: int, copy_types: list[str | None] | None = None, repri
     return out
 
 
-def print_record(record_id: int, user_id, launch: bool = True) -> list[Path]:
-    """Create the PDF (re-print = same record, never a new number) and optionally hand it to Windows."""
-    user = require_user(user_id)
-    row = record_by_id(record_id)
-    if not row:
-        raise ValueError("السجل غير موجود.")
+def print_record(record_id: int, user_id, launch: bool = True, mode: str = "auto") -> list[Path]:
+    """Print the original once or explicitly reprint the same numbered permit."""
+    user=require_user(user_id)
+    if mode not in {"auto","initial","reprint"}: raise ValueError("وضع الطباعة غير معروف.")
+    row=record_by_id(record_id)
+    if not row: raise ValueError("السجل غير موجود.")
     with db_connect() as conn:
-        latest = conn.execute("SELECT record_no,printed_count FROM records WHERE id=?", (record_id,)).fetchone()
-    if not latest:
-        raise ValueError("السجل غير موجود.")
-    is_reprint = int(latest["printed_count"] or 0) > 0
-    print_at = now_iso()
-    path = create_pdf(record_id, reprint=is_reprint, reprint_at=print_at if is_reprint else "")
+        latest=conn.execute("SELECT record_no,printed_count FROM records WHERE id=?",(record_id,)).fetchone()
+    if not latest: raise ValueError("السجل غير موجود.")
+    already=int(latest["printed_count"] or 0)>0
+    if mode=="initial" and already: raise ValueError("هذه الرخصة طُبعت سابقًا؛ استخدم زر إعادة طباعة الرخصة.")
+    if mode=="reprint" and not already: raise ValueError("لم تُطبع هذه الرخصة من قبل؛ استخدم زر طباعة الرخصة.")
+    print_at=now_iso()
+    path=create_pdf(record_id,reprint=already,reprint_at=print_at if already else "")
     with db_connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        latest = conn.execute("SELECT record_no,printed_count FROM records WHERE id=?", (record_id,)).fetchone()
-        if not latest:
-            raise ValueError("السجل غير موجود.")
-        # If another workstation printed concurrently, preserve the record but expose that this is a reprint.
-        is_reprint_now = int(latest["printed_count"] or 0) > 0
-        changed = conn.execute("UPDATE records SET printed_count=printed_count+1 WHERE id=?", (record_id,)).rowcount
-        if changed != 1:
-            raise RuntimeError("تعذر تحديث عدد مرات الطباعة.")
+        latest=conn.execute("SELECT record_no,printed_count FROM records WHERE id=?",(record_id,)).fetchone()
+        if not latest: raise ValueError("السجل غير موجود.")
+        reprint_now=int(latest["printed_count"] or 0)>0
+        if mode=="initial" and reprint_now: raise ValueError("بدأت عملية طباعة أخرى لهذه الرخصة؛ حدّث السجل.")
+        if mode=="reprint" and not reprint_now: raise ValueError("لم تعد هذه الرخصة مؤهلة لإعادة الطباعة؛ حدّث السجل.")
+        changed=conn.execute("UPDATE records SET printed_count=printed_count+1 WHERE id=?",(record_id,)).rowcount
+        if changed!=1: raise RuntimeError("تعذر تحديث عدد مرات الطباعة.")
         conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
-                     (print_at, user["id"], "إعادة طباعة رخصة" if is_reprint_now else "طباعة رخصة", "record", str(record_id), latest["record_no"]))
-    if launch:
-        open_pdf(path)
+                     (print_at,user["id"],"إعادة طباعة رخصة" if reprint_now else "طباعة رخصة","record",str(record_id),latest["record_no"]))
+    if launch: open_pdf(path)
     return [path]
 
 
@@ -2623,6 +3652,11 @@ def purge_old_prints(days: int = 30) -> int:
 # ----------------------------------------------------------------------------- backup / restore
 _REQUIRED_COLUMNS = {
     "users": {"id", "username", "display_name", "role", "salt", "password_hash", "active", "failed_count", "lock_until", "created_at"},
+    "teachers": {"id", "full_name", "subject", "classes", "active", "created_at", "updated_at", "created_by", "updated_by"},
+    "guardians": {"id", "full_name", "national_id_enc", "national_id_hash", "national_id_last4", "national_id_length",
+                  "phone", "created_at", "updated_at", "created_by", "updated_by"},
+    "student_guardians": {"id", "student_id", "guardian_id", "relationship", "relationship_other", "is_primary",
+                          "created_at", "created_by"},
     "students": {"id", "student_key", "last_name", "first_name", "gender", "year", "branch", "section", "class_name", "active", "imported_at"},
     "records": {"id", "record_no", "qr_token", "kind", "student_key", "student_name", "class_name", "created_at", "issued_at", "user_id", "reason", "status",
                 "details_json", "related_record_id", "cancelled_reason", "cancelled_at", "cancelled_by", "returned_at", "returned_by", "printed_count"},
@@ -3298,4 +4332,110 @@ def create_a4_two_record_sheet(record_ids: list[int]) -> Path:
     c.drawCentredString(page_w / 2, half_h + 2 * MM, _arabic_visual("خط القص"))
     c.restoreState()
     c.save()
+    return out
+
+
+
+def create_annual_report_pdf(dest_path, year: int, user_id) -> Path:
+    """Create a paginated A4-landscape annual archive and grouped totals."""
+    require_user(user_id)
+    year=int(year)
+    if not 2000<=year<=2100:
+        raise ValueError("السنة المحددة غير صحيحة.")
+    from reportlab.pdfgen import canvas
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.units import mm
+    from reportlab.lib import colors
+    issue="COALESCE(NULLIF(r.issued_at,''),r.created_at)"
+    with db_connect() as conn:
+        rows=conn.execute(
+            f"""SELECT r.*,COALESCE(u.display_name,'غير معروف') AS supervisor
+                FROM records r LEFT JOIN users u ON u.id=r.user_id
+                WHERE substr({issue},1,4)=? ORDER BY {issue},r.record_no""",
+            (f"{year:04d}",)).fetchall()
+    out=Path(dest_path);out.parent.mkdir(parents=True,exist_ok=True)
+    page_w,page_h=landscape(A4);margin=10*mm
+    c=canvas.Canvas(str(out),pagesize=landscape(A4),pageCompression=1)
+    c.setTitle(f"SchoolPass Annual Archive {year}");c.setAuthor(APP_NAME)
+    font=_font_setup()
+    active=[r for r in rows if r["status"]!="cancelled"]
+    by_month=Counter(str((r["issued_at"] or r["created_at"])[:7]) for r in active)
+    by_class=Counter((r["class_name"] or "—") for r in active)
+    by_supervisor=Counter((r["supervisor"] or "—") for r in active)
+    by_kind=Counter(kind_label(r["kind"]) for r in active)
+    month_names=["جانفي","فيفري","مارس","أفريل","ماي","جوان","جويلية","أوت","سبتمبر","أكتوبر","نوفمبر","ديسمبر"]
+    y=page_h-margin
+    visual=lambda value:_arabic_visual(str(value))
+    def footer():
+        c.setStrokeColor(colors.HexColor("#B7C4BE"));c.line(margin,13*mm,page_w-margin,13*mm)
+        c.setFont(font,6.5);c.setFillColor(colors.HexColor("#52645D"))
+        c.drawString(margin,8*mm,visual(f"SchoolPass — الأرشيف السنوي {year}"))
+        c.drawRightString(page_w-margin,8*mm,visual(f"تاريخ الإنشاء: {now_iso()}"))
+    columns=[(68,"الرقم المرجعي"),(100,"التاريخ والوقت"),(120,"نوع الرخصة"),
+             (165,"التلميذ"),(105,"القسم"),(110,"المشرف"),(75,"الحالة")]
+    table_width=sum(width for width,_ in columns)
+    table_right=page_w-margin-(page_w-2*margin-table_width)/2
+    def draw_table_header():
+        nonlocal y
+        h=7*mm;c.setFillColor(colors.HexColor("#DDE8E2"))
+        c.rect(table_right-table_width,y-h,table_width,h,stroke=0,fill=1)
+        c.setFillColor(colors.HexColor("#173D36"));c.setFont(font,7.2);xr=table_right
+        for width,title in columns:
+            c.drawRightString(xr-3,y-4.8*mm,visual(title));xr-=width
+        y-=h
+    def draw_header(first=False):
+        nonlocal y
+        c.setFillColor(colors.HexColor("#173D36"))
+        c.roundRect(margin,page_h-24*mm,page_w-2*margin,13*mm,2*mm,stroke=0,fill=1)
+        c.setFillColor(colors.white);c.setFont(font,13)
+        c.drawCentredString(page_w/2,page_h-19*mm,visual(f"الأرشيف السنوي للرخص — {year}"))
+        c.setFillColor(colors.HexColor("#263B35"));c.setFont(font,8)
+        c.drawRightString(page_w-margin,page_h-31*mm,
+            visual(f"إجمالي السجلات: {len(rows)} | غير الملغاة: {len(active)} | الملغاة: {len(rows)-len(active)}"))
+        y=page_h-39*mm
+        if first:
+            sections=[
+                ("الإحصاء حسب الشهر",[f"{month_names[int(k[5:7])-1]}: {v}" for k,v in sorted(by_month.items())]),
+                ("حسب نوع الرخصة",[f"{k}: {v}" for k,v in by_kind.most_common()]),
+                ("حسب القسم",[f"{k}: {v}" for k,v in by_class.most_common(12)]),
+                ("حسب المشرف",[f"{k}: {v}" for k,v in by_supervisor.most_common(12)]),
+            ]
+            for title,values in sections:
+                c.setFillColor(colors.HexColor("#EAF0ED"))
+                c.roundRect(margin,y-5*mm,page_w-2*margin,6*mm,1*mm,stroke=0,fill=1)
+                c.setFillColor(colors.HexColor("#173D36"));c.setFont(font,8.5)
+                c.drawRightString(page_w-margin-2*mm,y-3.4*mm,visual(title));y-=8*mm
+                content=" ؛ ".join(values) if values else "لا توجد بيانات."
+                c.setFillColor(colors.HexColor("#253B35"));c.setFont(font,7.2)
+                for line in _wrap_to_width(content,font,7.2,page_w-2*margin-4*mm):
+                    if y<22*mm:
+                        footer();c.showPage();draw_header(False)
+                    c.drawRightString(page_w-margin-2*mm,y,visual(line));y-=4.4*mm
+                y-=1.5*mm
+        draw_table_header()
+    draw_header(True)
+    for index,row in enumerate(rows):
+        values=[row["record_no"],row["issued_at"] or row["created_at"],kind_label(row["kind"]),
+                row["student_name"],row["class_name"],row["supervisor"],status_label(row["status"])]
+        cells=[_wrap_to_width(str(value or "—"),font,6.8,width-6)
+               for (width,_),value in zip(columns,values)]
+        lines=max(1,max(len(cell) for cell in cells))
+        row_height=max(7*mm,lines*7.7+3)
+        if y-row_height<17*mm:
+            footer();c.showPage();draw_header(False)
+        if index%2:
+            c.setFillColor(colors.HexColor("#F5F8F6"))
+            c.rect(table_right-table_width,y-row_height,table_width,row_height,stroke=0,fill=1)
+        right=table_right
+        for (width,_),cell in zip(columns,cells):
+            baseline=y-4.5*mm
+            for line in cell:
+                c.setFillColor(colors.HexColor("#263B35"));c.setFont(font,6.8)
+                c.drawRightString(right-3,baseline,visual(line));baseline-=7.7
+            right-=width
+        c.setStrokeColor(colors.HexColor("#D8E1DC"))
+        c.line(table_right-table_width,y-row_height,table_right,y-row_height)
+        y-=row_height
+    footer();c.save()
+    audit(_uid(user_id),"إنشاء أرشيف سنوي PDF","report",str(year),f"عدد السجلات: {len(rows)}")
     return out

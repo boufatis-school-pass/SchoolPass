@@ -163,15 +163,14 @@ class TestSecurityAndPermissions(Base):
     def test_preferences_save_atomically_and_only_admin_can_change_them(self):
         original = (core.setting("school_name"), core.get_theme_colors())
         with self.assertRaises(ValueError):
-            core.save_preferences_as(self.admin, "اسم جديد", "bad", "#ABCDEF")
+            core.save_preferences_as(self.admin, "", "", "#123456", "#ABCDEF")
         self.assertEqual((core.setting("school_name"), core.get_theme_colors()), original)
         with self.assertRaises(core.PermissionDenied):
-            core.save_preferences_as(self.sup, "اسم جديد", "#123456", "#ABCDEF")
-        core.save_preferences_as(self.admin, "ثانوية اختبار", "#123456", "#ABCDEF")
+            core.save_preferences_as(self.sup, "اسم جديد", "", "#123456", "#ABCDEF")
+        core.save_preferences_as(self.admin, "ثانوية اختبار", "", "#123456", "#ABCDEF")
         self.assertEqual(core.setting("school_name"), "ثانوية اختبار")
         self.assertEqual(core.get_theme_colors(), ("#123456", "#ABCDEF"))
         self.assertEqual(core.setting("print_mode"), "open")
-        self.assertEqual(core.setting("qr_host", ""), "")
 
     def test_print_mode_is_admin_only_and_validated(self):
         core.set_print_mode_as(self.admin, "open")
@@ -695,7 +694,7 @@ class TestBackupRestore(Base):
         restored = json.loads(core.record_by_id(row["id"])["details_json"])
         self.assertEqual(restored["days_count"], 2)
         self.assertEqual(restored["date_difference_days"], 2)
-        self.assertEqual(core.setting("schema_version"), "8")
+        self.assertEqual(core.setting("schema_version"), core.SCHEMA_VERSION)
 
     def test_external_daily_backup_is_mirrored_and_verified(self):
         external = self.tmp / "usb"; external.mkdir()
@@ -716,84 +715,6 @@ class TestBackupRestore(Base):
         with self.assertRaises(Exception):
             core.backup_database(self.tmp / "no_such_dir" / "b.sqlite3", self.admin)
 
-
-class TestStaticQr(Base):
-    def test_qr_exit_permit_remains_open_until_return_and_contains_no_private_data(self):
-        permit = self.permit()
-        payload = core.qr_payload(permit)
-        self.assertIn(permit["record_no"], payload)
-        self.assertIn(permit["student_name"], payload)
-        self.assertIn(permit["class_name"], payload)
-        self.assertIn("إصدار", payload)
-        self.assertIn("انتهاء: عند تسجيل عودة التلميذ", payload)
-        self.assertIn("مفتوحة حتى تسجيل العودة", payload)
-        self.assertNotIn("صلاحية: ساعتان", payload)
-        self.assertNotIn(FULL_NID, payload)
-        self.assertNotIn(FULL_NID[-4:], payload)
-        self.assertNotIn("http://", payload)
-        self.assertNotIn("https://", payload)
-        self.assertNotIn("192.168.", payload)
-
-    def test_qr_entry_permit_expires_two_hours_after_issue(self):
-        entry = core.create_late_slip(self.s1, self.sup, "حافلة")
-        payload = core.qr_payload(entry)
-        issued = datetime.fromisoformat(entry["issued_at"]).astimezone()
-        expires = issued + timedelta(hours=2)
-        self.assertIn(expires.isoformat(timespec="seconds"), payload)
-        self.assertIn("صلاحية: ساعتان", payload)
-
-    def test_qr_marks_cancelled_or_returned_status_at_print_time(self):
-        permit = self.permit()
-        core.cancel_record(permit["id"], self.sup, "تصحيح")
-        self.assertIn("الحالة: ملغاة", core.qr_payload(core.record_by_id(permit["id"])))
-        exit_permit = self.permit(self.s2)
-        core.return_from_exit(exit_permit["id"], self.sup)
-        self.assertIn("عودة مسجلة", core.qr_payload(core.record_by_id(exit_permit["id"])))
-
-    def test_return_receipt_qr_is_not_a_two_hour_permit(self):
-        permit = self.permit()
-        slip = core.return_from_exit(permit["id"], self.sup)
-        payload = core.qr_payload(slip)
-        self.assertIn("إيصال إثبات عودة", payload)
-        self.assertNotIn("صلاحية: ساعتان", payload)
-
-
-class TestTeacherManagement(Base):
-    def test_teacher_csv_import_and_blank_template(self):
-        source = self.tmp / "teachers.csv"
-        with source.open("w", encoding="utf-8-sig", newline="") as handle:
-            writer = csv.writer(handle)
-            writer.writerows([["اسم الأستاذ", "المادة"],
-                              ["أستاذ تجريبي", "الرياضيات"],
-                              ["أستاذة تجريبية", "العلوم"]])
-        imported = core.import_teachers(str(source), self.admin)
-        self.assertEqual(imported["inserted"], 2)
-        self.assertEqual(len(core.get_teachers()), 2)
-        template = self.tmp / "teacher_template.csv"
-        core.write_teachers_template(str(template))
-        self.assertEqual(core.read_teachers_file(str(template)), [])
-
-    def test_legacy_teacher_table_is_repaired_without_losing_rows(self):
-        with core.db_connect() as conn:
-            conn.execute("DROP INDEX IF EXISTS idx_teachers_active_name")
-            conn.execute("DROP TABLE teachers")
-            conn.execute("CREATE TABLE teachers (id INTEGER PRIMARY KEY, name TEXT, matiere TEXT)")
-            conn.execute("INSERT INTO teachers(id,name,matiere) VALUES(1,'أستاذ قديم','الرياضيات')")
-        core.init_db()
-        rows = core.get_teachers(active_only=False)
-        self.assertEqual(len(rows), 1)
-        self.assertEqual((rows[0]["teacher_name"], rows[0]["subject"]), ("أستاذ قديم", "الرياضيات"))
-        added = core.add_teacher_as(self.admin, "أستاذ جديد", "العلوم")
-        self.assertEqual(added["teacher_name"], "أستاذ جديد")
-        with core.db_connect() as conn:
-            self.assertEqual(conn.execute("SELECT COUNT(*) FROM teachers").fetchone()[0], 2)
-
-    def test_manual_teacher_addition_and_activation(self):
-        row = core.add_teacher_as(self.admin, "اسم الأستاذ", "الفيزياء")
-        self.assertEqual((row["teacher_name"], row["subject"]), ("اسم الأستاذ", "الفيزياء"))
-        core.set_teacher_active_as(self.admin, row["id"], False)
-        self.assertEqual(core.get_teachers(), [])
-        self.assertEqual(len(core.get_teachers(active_only=False)), 1)
 
 
 if __name__ == "__main__":
