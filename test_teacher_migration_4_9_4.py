@@ -47,6 +47,7 @@ class TestLegacyTeacherSchema494(unittest.TestCase):
                 conn.execute(
                     "INSERT INTO settings(setting_key,setting_value) VALUES('schema_version','8')"
                 )
+                conn.commit()
             finally:
                 conn.close()
 
