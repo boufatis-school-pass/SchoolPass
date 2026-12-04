@@ -3250,9 +3250,9 @@ def _draw_entry_page(c, row, details: dict, reprint: bool, font: str, school: st
             c.drawRightString(left_cell_right - 18.0 * mm, baseline, _arabic_visual(value_b))
 
     # QR verification remains separate from the handwritten administration signature area.
-    qr_x, qr_y, qr_size = margin + 1.0 * mm, 8.0 * mm, 23.0 * mm
+    qr_x, qr_y, qr_size = margin + 1.0 * mm, 8.0 * mm, 27.0 * mm
     import qrcode
-    qr = qrcode.QRCode(version=None, error_correction=qrcode.constants.ERROR_CORRECT_M, box_size=6, border=2)
+    qr = qrcode.QRCode(version=None, error_correction=qrcode.constants.ERROR_CORRECT_Q, box_size=8, border=4)
     qr.add_data(qr_payload(row))
     qr.make(fit=True)
     img = qr.make_image(fill_color="black", back_color="white").convert("RGB")
@@ -3359,7 +3359,7 @@ def _draw_page(c, row, details: dict, copy_type: str | None, reprint: bool, font
         items.append((f"النسخة: {copy_type}", 9.6, 5.2, False))
 
     # --- bottom zones
-    qr_x, qr_y, qr_size = margin, 8 * MM, 24 * MM
+    qr_x, qr_y, qr_size = margin, 8 * MM, 27 * MM
     box_bottom = 36 * MM  # warning box is reserved above the QR and signature zones
     warn_lines: list[str] = []
     warn_gap = 3.15 * MM
@@ -3416,7 +3416,7 @@ def _draw_page(c, row, details: dict, copy_type: str | None, reprint: bool, font
 
     # --- Compact offline QR with issue/expiry data only — never print a permit without QR
     import qrcode
-    qr = qrcode.QRCode(version=None, error_correction=qrcode.constants.ERROR_CORRECT_M, box_size=6, border=2)
+    qr = qrcode.QRCode(version=None, error_correction=qrcode.constants.ERROR_CORRECT_Q, box_size=8, border=4)
     qr.add_data(qr_payload(row))
     qr.make(fit=True)
     img = qr.make_image(fill_color="black", back_color="white").convert("RGB")
