@@ -38,6 +38,15 @@ class TestLegacyTeacherSchema494(unittest.TestCase):
                     "INSERT INTO teachers(teacher_name,subject,active,imported_at) VALUES(?,?,?,?)",
                     ("أستاذة ثانية", "العلوم", 0, "2026-11-07 09:15:00"),
                 )
+                conn.execute("""
+                    CREATE TABLE settings (
+                        setting_key TEXT PRIMARY KEY,
+                        setting_value TEXT NOT NULL
+                    )
+                """)
+                conn.execute(
+                    "INSERT INTO settings(setting_key,setting_value) VALUES('schema_version','8')"
+                )
             finally:
                 conn.close()
 
@@ -78,7 +87,7 @@ class TestLegacyTeacherSchema494(unittest.TestCase):
             core.check_database_integrity()
             self.assertEqual(core.setting("schema_version"), core.SCHEMA_VERSION)
 
-            safety_copies = list((root / "backups").glob("before_schema_upgrade_*.sqlite3"))
+            safety_copies = list((root / "backups").glob("before_schema_upgrade_v8_*.sqlite3"))
             self.assertEqual(len(safety_copies), 1)
             snapshot = sqlite3.connect(safety_copies[0])
             try:
@@ -87,6 +96,12 @@ class TestLegacyTeacherSchema494(unittest.TestCase):
                 self.assertIn("imported_at", legacy_columns)
                 self.assertNotIn("full_name", legacy_columns)
                 self.assertEqual(snapshot.execute("SELECT COUNT(*) FROM teachers").fetchone()[0], 2)
+                self.assertEqual(
+                    snapshot.execute(
+                        "SELECT setting_value FROM settings WHERE setting_key='schema_version'"
+                    ).fetchone()[0],
+                    "8",
+                )
             finally:
                 snapshot.close()
         finally:
