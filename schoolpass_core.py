@@ -476,26 +476,30 @@ def _backup_before_schema_upgrade() -> Path | None:
     if not DB_PATH.is_file():
         return None
 
+    probe = None
     try:
-        with sqlite3.connect(str(DB_PATH), timeout=20) as probe:
-            tables = {
-                str(row[0]) for row in
-                probe.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
-            }
-            version = "0"
-            if "settings" in tables:
-                row = probe.execute(
-                    "SELECT setting_value FROM settings WHERE setting_key='schema_version'"
-                ).fetchone()
-                version = str(row[0]) if row else "0"
-            teacher_columns = (
-                {str(row[1]) for row in probe.execute("PRAGMA table_info(teachers)").fetchall()}
-                if "teachers" in tables else set()
-            )
+        probe = sqlite3.connect(str(DB_PATH), timeout=20)
+        tables = {
+            str(row[0]) for row in
+            probe.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        version = "0"
+        if "settings" in tables:
+            row = probe.execute(
+                "SELECT setting_value FROM settings WHERE setting_key='schema_version'"
+            ).fetchone()
+            version = str(row[0]) if row else "0"
+        teacher_columns = (
+            {str(row[1]) for row in probe.execute("PRAGMA table_info(teachers)").fetchall()}
+            if "teachers" in tables else set()
+        )
     except sqlite3.Error as exc:
         raise RuntimeError(
             f"تعذرت قراءة قاعدة البيانات الحالية؛ أوقفنا الترقية لحماية البيانات: {exc}"
         ) from exc
+    finally:
+        if probe is not None:
+            probe.close()
 
     try:
         current_version = int(version)
@@ -517,10 +521,13 @@ def _backup_before_schema_upgrade() -> Path | None:
     try:
         # _copy_db uses sqlite3.Connection.backup(), so an active WAL is included consistently.
         _copy_db(DB_PATH, partial)
-        with sqlite3.connect(str(partial), timeout=20) as snapshot:
+        snapshot = sqlite3.connect(str(partial), timeout=20)
+        try:
             integrity = snapshot.execute("PRAGMA integrity_check").fetchone()[0]
             if integrity != "ok":
                 raise RuntimeError(f"فشل فحص نسخة ما قبل الترقية: {integrity}")
+        finally:
+            snapshot.close()
         os.replace(partial, backup)
         return backup
     except Exception as exc:
