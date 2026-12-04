@@ -46,7 +46,7 @@ concurrency:
 
 jobs:
   build-windows:
-    if: github.event_name != 'push' || startsWith(github.ref, 'refs/tags/v') || contains(github.event.head_commit.message, '[publish-4.9.4]')
+    if: github.ref != 'refs/heads/release/4.9.4-local-fast-ui' && (github.event_name != 'push' || startsWith(github.ref, 'refs/tags/v') || contains(github.event.head_commit.message, '[publish-4.9.4]'))
     runs-on: windows-latest
     permissions:
       contents: write
