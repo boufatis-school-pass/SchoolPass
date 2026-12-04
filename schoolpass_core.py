@@ -1010,6 +1010,8 @@ def create_teacher_as(actor, full_name: str, subject: str, classes: str = "") ->
     timestamp = now_iso()
     try:
         with db_connect() as conn:
+            if _teacher_exists(conn, name, subject_text):
+                raise ValueError("هذا الأستاذ مسجل مسبقًا بالمادة نفسها.")
             cur = conn.execute(
                 "INSERT INTO teachers(full_name,subject,classes,active,created_at,updated_at,created_by,updated_by) "
                 "VALUES(?,?,?,1,?,?,?,?)",
@@ -1038,6 +1040,8 @@ def update_teacher_as(actor, teacher_id: int, full_name: str, subject: str, clas
             old = conn.execute("SELECT * FROM teachers WHERE id=?", (int(teacher_id),)).fetchone()
             if not old:
                 raise ValueError("الأستاذ غير موجود.")
+            if _teacher_exists(conn, name, subject_text, exclude_id=int(teacher_id)):
+                raise ValueError("يوجد أستاذ مسجل بالاسم والمادة نفسيهما.")
             conn.execute(
                 "UPDATE teachers SET full_name=?,subject=?,classes=?,updated_at=?,updated_by=? WHERE id=?",
                 (name, subject_text, classes_text, timestamp, admin["id"], int(teacher_id)),
@@ -1139,6 +1143,8 @@ def import_teachers_as(path: str, actor) -> dict:
         conn.execute("BEGIN IMMEDIATE")
         for item in preview["rows"]:
             if item["status"] != "ready":
+                continue
+            if _teacher_exists(conn, item["full_name"], item["subject"]):
                 continue
             try:
                 conn.execute(
