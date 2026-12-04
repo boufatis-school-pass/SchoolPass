@@ -18,7 +18,8 @@ class TestLegacyTeacherSchema494(unittest.TestCase):
         old_data, old_db, old_log = core.DATA_DIR, core.DB_PATH, core.LOG_PATH
         db_path = root / "schoolpass.sqlite3"
         try:
-            with sqlite3.connect(db_path) as conn:
+            conn = sqlite3.connect(db_path)
+            try:
                 conn.execute("""
                     CREATE TABLE teachers (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -37,6 +38,8 @@ class TestLegacyTeacherSchema494(unittest.TestCase):
                     "INSERT INTO teachers(teacher_name,subject,active,imported_at) VALUES(?,?,?,?)",
                     ("أستاذة ثانية", "العلوم", 0, "2026-11-07 09:15:00"),
                 )
+            finally:
+                conn.close()
 
             core.DATA_DIR = root
             (root / "backups").mkdir(exist_ok=True)
@@ -77,12 +80,15 @@ class TestLegacyTeacherSchema494(unittest.TestCase):
 
             safety_copies = list((root / "backups").glob("before_schema_upgrade_*.sqlite3"))
             self.assertEqual(len(safety_copies), 1)
-            with sqlite3.connect(safety_copies[0]) as snapshot:
+            snapshot = sqlite3.connect(safety_copies[0])
+            try:
                 legacy_columns = {row[1] for row in snapshot.execute("PRAGMA table_info(teachers)")}
                 self.assertIn("teacher_name", legacy_columns)
                 self.assertIn("imported_at", legacy_columns)
                 self.assertNotIn("full_name", legacy_columns)
                 self.assertEqual(snapshot.execute("SELECT COUNT(*) FROM teachers").fetchone()[0], 2)
+            finally:
+                snapshot.close()
         finally:
             core.DATA_DIR, core.DB_PATH, core.LOG_PATH = old_data, old_db, old_log
             shutil.rmtree(root, ignore_errors=True)
