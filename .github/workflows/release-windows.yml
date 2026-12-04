@@ -1,22 +1,28 @@
-name: Build and publish SchoolPass Windows installer
+name: SchoolPass 4.9.4 Windows verification
 
 on:
   push:
     branches:
-      - 'fix/**'
       - 'release/**'
     tags:
       - 'v*'
   pull_request:
     branches:
       - main
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: schoolpass-494-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-windows:
     runs-on: windows-latest
+    permissions:
+      contents: write
     env:
       SCHOOLPASS_REQUIRE_QR_DECODE: '1'
 
@@ -30,7 +36,6 @@ jobs:
           choco install poppler --yes --no-progress
           if ($LASTEXITCODE -ne 0) { throw "Poppler installation failed" }
           $pdftoppm = Get-Command pdftoppm -ErrorAction Stop
-          Write-Host "Poppler pdftoppm: $($pdftoppm.Source)"
           & $pdftoppm.Source -v
           if ($LASTEXITCODE -ne 0) { throw "pdftoppm verification failed" }
 
@@ -54,41 +59,40 @@ jobs:
       - name: Install Python build dependencies
         shell: powershell
         run: |
-          python -m pip install --upgrade pip
-          if ($LASTEXITCODE -ne 0) { throw "pip upgrade failed" }
-
-          python -m pip install -r requirements_dev.txt
+          python -m pip install --disable-pip-version-check -r requirements_dev.txt
           if ($LASTEXITCODE -ne 0) { throw "Dependency installation failed" }
 
       - name: Build and test installer
         shell: powershell
         run: .\build_windows.ps1
 
+      - name: Upload manual verification artifact
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: SchoolPass-4.9.4-Windows-x64-verification
+          path: |
+            dist/SchoolPass_Setup.exe
+            dist/SchoolPass_Setup.exe.sha256
+          if-no-files-found: error
+          retention-days: 3
+
       - name: Resolve release tag
-        if: startsWith(github.ref, 'refs/tags/') || startsWith(github.ref, 'refs/heads/release/')
+        if: startsWith(github.ref, 'refs/tags/v') || (startsWith(github.ref, 'refs/heads/release/') && contains(github.event.head_commit.message, '[publish-4.9.4]'))
         id: release_tag
         shell: powershell
         run: |
-          $tag = "${{ github.ref_name }}"
-          if ($tag.StartsWith('release/')) {
+          if ($env:GITHUB_REF.StartsWith("refs/tags/")) {
+            $tag = $env:GITHUB_REF_NAME
+          } else {
             $version = (Get-Content -LiteralPath (Join-Path $PWD 'VERSION.txt') -Raw).Trim()
+            if ($version -ne '4.9.4') { throw "Expected VERSION.txt=4.9.4 before publishing, got $version" }
             $tag = "v$version"
           }
-          if (-not $tag.StartsWith('v')) { $tag = "v$tag" }
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
-      - name: Move release tag to verified release commit
-        if: startsWith(github.ref, 'refs/heads/release/')
-        shell: powershell
-        run: |
-          $tag = "${{ steps.release_tag.outputs.tag }}"
-          git tag -f $tag $env:GITHUB_SHA
-          if ($LASTEXITCODE -ne 0) { throw "Could not point release tag at the verified commit" }
-          git push --force origin "refs/tags/$tag"
-          if ($LASTEXITCODE -ne 0) { throw "Could not update remote release tag" }
-
-      - name: Publish release installer
-        if: startsWith(github.ref, 'refs/tags/') || startsWith(github.ref, 'refs/heads/release/')
+      - name: Publish verified release
+        if: startsWith(github.ref, 'refs/tags/v') || (startsWith(github.ref, 'refs/heads/release/') && contains(github.event.head_commit.message, '[publish-4.9.4]'))
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.release_tag.outputs.tag }}
