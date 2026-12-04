@@ -247,9 +247,7 @@ CREATE TABLE IF NOT EXISTS teachers (
     FOREIGN KEY(created_by) REFERENCES users(id),
     FOREIGN KEY(updated_by) REFERENCES users(id)
 );
-CREATE INDEX IF NOT EXISTS idx_teachers_active_name ON teachers(active, full_name);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_teachers_name_subject
-    ON teachers(lower(trim(full_name)), lower(trim(subject)));
+-- Teacher indexes are created after the in-place legacy-schema repair in init_db().
 CREATE TABLE IF NOT EXISTS records (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     record_no TEXT NOT NULL UNIQUE,
@@ -331,6 +329,109 @@ BEGIN SELECT RAISE(ABORT, 'audit log is append-only'); END;
 """
 
 
+
+def _ensure_teacher_schema(conn: sqlite3.Connection) -> None:
+    """Upgrade legacy teacher columns in place; never discard existing teacher rows."""
+    conn.execute("""CREATE TABLE IF NOT EXISTS teachers (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        full_name TEXT NOT NULL DEFAULT '',
+        subject TEXT NOT NULL DEFAULT '',
+        classes TEXT NOT NULL DEFAULT '',
+        active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL DEFAULT '',
+        created_by INTEGER,
+        updated_by INTEGER
+    )""")
+
+    def columns() -> dict[str, str]:
+        return {str(row[1]).casefold(): str(row[1])
+                for row in conn.execute("PRAGMA table_info(teachers)").fetchall()}
+
+    def quote(identifier: str) -> str:
+        return '"' + identifier.replace('"', '""') + '"'
+
+    def ensure_column(target: str, aliases: tuple[str, ...], declaration: str) -> None:
+        current = columns()
+        if target.casefold() in current:
+            return
+        source = next((current[name.casefold()] for name in aliases if name.casefold() in current), None)
+        if source:
+            # Renaming retains the original values, NOT NULL constraint and indexes.
+            conn.execute(f"ALTER TABLE teachers RENAME COLUMN {quote(source)} TO {quote(target)}")
+        else:
+            conn.execute(f"ALTER TABLE teachers ADD COLUMN {declaration}")
+
+    ensure_column("id", (), "id INTEGER")
+    conn.execute("UPDATE teachers SET id=rowid WHERE id IS NULL")
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_teachers_id ON teachers(id)")
+
+    ensure_column("full_name", ("teacher_name", "name", "teacher", "teachername",
+                                "nom", "nom_enseignant", "اسم الأستاذ", "اسم_الأستاذ"),
+                  "full_name TEXT NOT NULL DEFAULT ''")
+    ensure_column("subject", ("matiere", "discipline", "المادة"),
+                  "subject TEXT NOT NULL DEFAULT ''")
+    ensure_column("created_at", ("imported_at", "created", "date_import"),
+                  "created_at TEXT NOT NULL DEFAULT ''")
+    ensure_column("classes", ("class_names", "sections", "class_name"),
+                  "classes TEXT NOT NULL DEFAULT ''")
+    ensure_column("active", (), "active INTEGER NOT NULL DEFAULT 1")
+    ensure_column("updated_at", (), "updated_at TEXT NOT NULL DEFAULT ''")
+    ensure_column("created_by", (), "created_by INTEGER")
+    ensure_column("updated_by", (), "updated_by INTEGER")
+
+    current = columns()
+    # Backfill canonical fields when an older database contained both old and new names.
+    for target, aliases in (
+        ("full_name", ("teacher_name", "name", "teacher", "teachername", "nom", "nom_enseignant")),
+        ("subject", ("matiere", "discipline")),
+        ("created_at", ("imported_at", "created", "date_import")),
+        ("classes", ("class_names", "sections", "class_name")),
+    ):
+        if target in current:
+            source = next((current[name] for name in aliases if name in current), None)
+            if source:
+                conn.execute(
+                    f"UPDATE teachers SET {quote(current[target])}=TRIM(COALESCE({quote(source)}, '')) "
+                    f"WHERE TRIM(COALESCE({quote(current[target])}, ''))=''"
+                )
+    conn.execute("UPDATE teachers SET active=1 WHERE active IS NULL")
+    conn.execute("UPDATE teachers SET classes='' WHERE classes IS NULL")
+    conn.execute("UPDATE teachers SET updated_at=created_at WHERE TRIM(COALESCE(updated_at,''))=''")
+
+    # Replace stale index definitions after possible column renames. A legacy duplicate
+    # is retained; in that case use a non-unique index and enforce uniqueness in the API.
+    conn.execute("DROP INDEX IF EXISTS idx_teachers_active_name")
+    conn.execute("CREATE INDEX idx_teachers_active_name ON teachers(active, full_name)")
+    conn.execute("DROP INDEX IF EXISTS idx_teachers_name_subject")
+    try:
+        conn.execute(
+            "CREATE UNIQUE INDEX idx_teachers_name_subject "
+            "ON teachers(lower(trim(full_name)), lower(trim(subject)))"
+        )
+    except sqlite3.IntegrityError:
+        conn.execute(
+            "CREATE INDEX idx_teachers_name_subject "
+            "ON teachers(lower(trim(full_name)), lower(trim(subject)))"
+        )
+
+
+def _teacher_key(name: str, subject: str) -> tuple[str, str]:
+    normalize = lambda value: re.sub(r"\s+", " ", str(value or "")).strip().casefold()
+    return normalize(name), normalize(subject)
+
+
+def _teacher_exists(conn: sqlite3.Connection, name: str, subject: str,
+                    exclude_id: int | None = None) -> bool:
+    wanted = _teacher_key(name, subject)
+    rows = conn.execute("SELECT id,full_name,subject FROM teachers").fetchall()
+    return any(
+        _teacher_key(row["full_name"], row["subject"]) == wanted
+        and (exclude_id is None or int(row["id"]) != int(exclude_id))
+        for row in rows
+    )
+
+
 def _migrate_absence_day_counts(conn: sqlite3.Connection, prior_version: str) -> int:
     """Migrate historical records so the return date is excluded from absence days."""
     try:
@@ -368,6 +469,10 @@ def _migrate_absence_day_counts(conn: sqlite3.Connection, prior_version: str) ->
 def init_db() -> None:
     with db_connect() as conn:
         conn.executescript(_SCHEMA)
+        # SchoolPass 3.1.0 used teacher_name/imported_at; 4.9.4 uses
+        # full_name/created_at/classes. Normalize those columns without copying
+        # or deleting the teacher table or any of its rows.
+        _ensure_teacher_schema(conn)
         # Explicit issue timestamp; older records retain their historical created_at value.
         columns = {r[1] for r in conn.execute("PRAGMA table_info(records)")}
         if "issued_at" not in columns:
