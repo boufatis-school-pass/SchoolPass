@@ -222,15 +222,37 @@ class TestPdf(unittest.TestCase):
         p = self.permit()
         path = core.create_pdf(p["id"])
         out = TEST_ROOT / f"qr-render-{p['id']}"
-        subprocess.run([pdftoppm, "-r", "300", "-png", str(path), str(out)],
+        subprocess.run([pdftoppm, "-r", "450", "-png", str(path), str(out)],
                        check=True, capture_output=True, text=True)
         pngs = sorted(TEST_ROOT.glob(f"qr-render-{p['id']}-*.png"))
         self.assertEqual(len(pngs), 2)
+
+        def decode_qr(image):
+            detector = cv2.QRCodeDetector()
+            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if len(image.shape) == 3 else image
+            variants = [image, gray]
+            for source in (gray,):
+                variants.append(cv2.threshold(source, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[1])
+                variants.append(cv2.adaptiveThreshold(
+                    source, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 31, 7
+                ))
+            for variant in variants:
+                for scale in (1.0, 1.5, 2.0):
+                    candidate = variant if scale == 1.0 else cv2.resize(
+                        variant, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC
+                    )
+                    data, _, _ = detector.detectAndDecode(candidate)
+                    if data:
+                        return data
+            return ""
+
         payloads = []
         for png in pngs:
-            img = cv2.imread(str(png)); h, w = img.shape[:2]
-            crop = img[int(h * 0.70):, : int(w * 0.50)]                     # bottom-left corner = QR zone
-            data, _, _ = cv2.QRCodeDetector().detectAndDecode(crop)
+            img = cv2.imread(str(png))
+            self.assertIsNotNone(img, f"Poppler did not create a readable image: {png.name}")
+            h, w = img.shape[:2]
+            crop = img[int(h * 0.63):, : int(w * 0.45)]   # include the full bottom-left QR and quiet zone
+            data = decode_qr(crop) or decode_qr(img)
             payloads.append(data)
         self.assertEqual(payloads[0], payloads[1], "both copies carry the same QR")
         self.assertEqual(payloads[0], core.qr_payload(p))
