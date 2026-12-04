@@ -30,12 +30,15 @@ class TestV48Features:
         self.student = core.get_student("S-480")
 
     def test_monthly_attention_counts_real_absence_days_without_return_day(self):
-        core.create_late_slip(self.student, self.supervisor, "تأخر أول")
-        core.create_late_slip(self.student, self.supervisor, "تأخر ثان")
-        core.create_absence_return(
-            self.student, self.supervisor, "2026-11-01", "2026-11-03",
-            "شهادة طبية", certificate_present=True,
-        )
+        # Keep the test independent of the current calendar date: its explicit
+        # reporting month is November 2026, so create all test records in that month.
+        with mock.patch.object(core, "now_iso", return_value="2026-11-02 08:00:00"):
+            core.create_late_slip(self.student, self.supervisor, "تأخر أول")
+            core.create_late_slip(self.student, self.supervisor, "تأخر ثان")
+            core.create_absence_return(
+                self.student, self.supervisor, "2026-11-01", "2026-11-03",
+                "شهادة طبية", certificate_present=True,
+            )
         summary = core.student_monthly_attention("S-480", self.supervisor, "2026-11")
         assert summary["late_count"] == 2
         assert summary["absence_days"] == 2
