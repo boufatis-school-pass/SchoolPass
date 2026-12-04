@@ -27,6 +27,7 @@ def main() -> int:
         errors.append("requirements.txt must pin the reviewed ttkbootstrap 2.2.6 release")
     build_script = (ROOT / "build_windows.ps1").read_text(encoding="utf-8-sig") if (ROOT / "build_windows.ps1").exists() else ""
     workflow = (ROOT / ".github/workflows/release-windows.yml").read_text(encoding="utf-8") if (ROOT / ".github/workflows/release-windows.yml").exists() else ""
+    installer_builder = (ROOT / "build_installer_only.ps1").read_text(encoding="utf-8-sig") if (ROOT / "build_installer_only.ps1").exists() else ""
     if "$PythonVersion = '3.14.10'" not in build_script:
         errors.append("Windows fallback Python must be pinned to the available 3.14.10 installer")
     if "python-version: '3.14'" not in workflow:
@@ -75,6 +76,10 @@ def main() -> int:
 
     if "dist/SchoolPass_Setup.exe" not in workflow:
         errors.append("GitHub release workflow does not publish SchoolPass_Setup.exe")
+    if "Get-FileHash -Algorithm SHA256 -Path $output" not in installer_builder or "Set-Content -Path ($output + '.sha256')" not in installer_builder:
+        errors.append("Windows installer build must create a SHA-256 sidecar file")
+    if "dist/SchoolPass_Setup.exe.sha256" not in workflow:
+        errors.append("GitHub release workflow must publish the installer SHA-256 sidecar")
     if "schoolpass_setup.exe" not in (ROOT / "app.py").read_text(encoding="utf-8").lower():
         errors.append("In-app update checker does not verify the setup asset")
     core_source = (ROOT / "schoolpass_core.py").read_text(encoding="utf-8")

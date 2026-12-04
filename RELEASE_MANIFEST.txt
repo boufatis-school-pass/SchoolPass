@@ -11,3 +11,4 @@ Data safety: a verified SQLite online-backup snapshot is created under backups b
 Network: student, guardian, permit, and audit data remain local. GitHub is contacted only when an administrator explicitly runs the optional update check; QR verification does not use a network connection.
 Verification gates: Arabic/text audit; release preflight; Python compilation; regression and UI tests including PDF QR decode and legacy teacher migration; Windows Tk runtime; installer validation; GitHub Release with SchoolPass_Setup.exe and SchoolPass_Setup.exe.sha256.
 Field acceptance: the final visual/layout check and a real A6 print on the institution's Windows computer and Canon LBP6000B must still be performed on that device.
+Release workflow: SHA-256 sidecar is generated and verified by the Windows installer script; the v4.9.4 GitHub Release is created only after the final branch-push tests and installer build succeed. Release tags are never force-moved.
