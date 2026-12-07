@@ -1659,16 +1659,17 @@ class SchoolPassApp:
         shell = ttk.Frame(self.root)
         shell.pack(fill=BOTH, expand=True)
 
+        dark_sidebar = core.setting('theme', 'light') == 'dark'
+        saved_sidebar_primary, _saved_sidebar_secondary = core.get_theme_colors()
+        sidebar_bg = _shade(saved_sidebar_primary, 0.42) if dark_sidebar else saved_sidebar_primary
         sidebar_scroll = ScrollableFrame(shell, inner_style='Sidebar.TFrame',
-                                         canvas_background='#22312C' if core.setting('theme', 'light') == 'dark' else core.get_theme_colors()[0],
-                                         width=250)
+                                         canvas_background=sidebar_bg, width=250)
         sidebar_scroll.pack(side=RIGHT, fill=Y)
         sidebar_scroll.configure(width=250)
         self.sidebar_scroll = sidebar_scroll
         sidebar = sidebar_scroll.inner
-        sidebar_bg = '#22312C' if core.setting('theme', 'light') == 'dark' else core.get_theme_colors()[0]
         nav_text = '#FFFFFF'
-        nav_hover = '#28624E' if core.setting('theme', 'light') == 'dark' else '#1B5B4A'
+        nav_hover = '#28624E' if dark_sidebar else '#1B5B4A'
         brand = ttk.Frame(sidebar, style='Sidebar.TFrame')
         brand.pack(fill=X, padx=16, pady=(22, 16))
         ttk.Label(brand, text='SchoolPass', style='SidebarTitle.TLabel').pack(anchor=E)
@@ -1677,7 +1678,7 @@ class SchoolPassApp:
 
         def rounded_nav(label, command, *, parent=None, group=False, indent=0):
             """Native Canvas pill button: reliable rounded shape and Arabic text on Windows."""
-            height = 42
+            height = 44
             canvas = Canvas(parent or sidebar, height=height, highlightthickness=0, bd=0,
                             background=sidebar_bg, cursor='hand2')
             canvas.pack(fill=X, padx=(10 + indent, 10), pady=3)
@@ -1710,7 +1711,7 @@ class SchoolPassApp:
             canvas.bind('<space>', click)
             return canvas
 
-        rounded_nav('⌂  لوحة التحكم', self.refresh_all)
+        rounded_nav('لوحة التحكم', self.refresh_all)
         self.nav_groups = {}
         def add_group(key, title, entries, expanded=False):
             holder = ttk.Frame(sidebar, style='Sidebar.TFrame')
@@ -1723,14 +1724,14 @@ class SchoolPassApp:
                     body.pack(fill=X, pady=(1, 2))
                 else:
                     body.pack_forget()
-                header_label = ('⌄  ' if state['open'] else '‹  ') + title
+                header_label = ('-  ' if state['open'] else '+  ') + title
                 header.itemconfigure(header_text, text=rtl_display(header_label))
             header = Canvas(holder, height=43, highlightthickness=0, bd=0,
                             background=sidebar_bg, cursor='hand2')
             header.pack(fill=X, padx=10, pady=2)
             header_shape = header.create_polygon(10,1,220,1,229,9,229,34,220,42,10,42,1,34,1,9,
                                                  smooth=True, splinesteps=18, fill='#315B4B', outline='')
-            header_text = header.create_text(212,21,text=rtl_display(('⌄  ' if expanded else '‹  ')+title),
+            header_text = header.create_text(212,21,text=rtl_display(('-  ' if expanded else '+  ')+title),
                                              fill='#FFFFFF',anchor='e',font=(UI_FONT_FAMILY,10,'bold'))
             def header_resize(event):
                 w=max(170,int(event.width)); header.coords(header_shape,10,1,w-10,1,w-2,9,w-2,34,w-10,42,10,42,2,34,2,9)
@@ -1746,28 +1747,28 @@ class SchoolPassApp:
             self.nav_groups[key] = {'header':header,'body':body,'state':state,'toggle':toggle}
 
         add_group('permits','إصدار الرخص',[
-            ('＋  رخصة دخول — تأخر',lambda:RecordForm(self,'late')),
-            ('↩  عودة بعد الغياب',lambda:RecordForm(self,'absence_return')),
-            ('⚑  دخول خاص — طرد / إدارة',lambda:RecordForm(self,'special_entry')),
-            ('⇥  خروج استثنائي',lambda:RecordForm(self,'exit_permit')),
+            ('رخصة دخول — تأخر',lambda:RecordForm(self,'late')),
+            ('عودة بعد الغياب',lambda:RecordForm(self,'absence_return')),
+            ('دخول خاص — طرد / إدارة',lambda:RecordForm(self,'special_entry')),
+            ('خروج استثنائي',lambda:RecordForm(self,'exit_permit')),
         ],expanded=True)
         add_group('students','إدارة التلاميذ',[
-            ('▤  ملفات التلاميذ',self.manage_students),
+            ('ملفات التلاميذ',self.manage_students),
         ])
         add_group('followup','المتابعة والتقارير',[
-            ('▥  سجل العمليات والتصفية',self.open_logs),
-            ('▦  الإحصائيات والرسوم',self.show_stats),
-            ('▧  التقارير الشهرية',self.monthly_report),
-            ('!  حالات الخروج المفتوحة',self.show_open_exits),
+            ('سجل العمليات والتصفية',self.open_logs),
+            ('الإحصائيات والرسوم',self.show_stats),
+            ('التقارير الشهرية',self.monthly_report),
+            ('حالات الخروج المفتوحة',self.show_open_exits),
         ])
         if self.current_user['role'] == 'admin':
             add_group('admin','إدارة النظام',[
-                ('◷  التقرير اليومي التفصيلي A4',self.daily_summary),
-                ('♙  إدارة الأساتذة والمواد',self.manage_teachers),
-                ('♙  المستخدمون والصلاحيات',self.manage_users),
-                ('▣  النسخ الاحتياطي والاستعادة',self.backup_db),
-                ('⚙  إعدادات المؤسسة والطباعة',self.settings_dialog),
-                ('≡  سجل التدقيق',self.audit_view),
+                ('التقرير اليومي التفصيلي A4',self.daily_summary),
+                ('إدارة الأساتذة والمواد',self.manage_teachers),
+                ('المستخدمون والصلاحيات',self.manage_users),
+                ('النسخ الاحتياطي والاستعادة',self.backup_db),
+                ('إعدادات المؤسسة والطباعة',self.settings_dialog),
+                ('سجل التدقيق',self.audit_view),
             ])
         ttk.Frame(sidebar, style='Sidebar.TFrame').pack(fill=BOTH, expand=True)
         ttk.Label(sidebar, text=f'الإصدار الرسمي {APP_VERSION}', style='SidebarSub.TLabel').pack(anchor=E, padx=16, pady=14)
