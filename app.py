@@ -180,7 +180,8 @@ def _configure_arabic_fonts(root: Tk) -> str:
 
 def make_style(root: Tk, primary: str | None = None, secondary: str | None = None):
     """Apply the institutional light/dark visual system using readable contrast."""
-    _configure_arabic_fonts(root)\n    style = ttk.Style(root)
+    _configure_arabic_fonts(root)
+    style = ttk.Style(root)
     try:
         style.theme_use('clam')
     except Exception:
