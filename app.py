@@ -161,7 +161,7 @@ def _configure_arabic_fonts(root: Tk) -> str:
     global UI_FONT_FAMILY
     try:
         available = {str(name).casefold(): str(name) for name in root.tk.call('font', 'families')}
-        for candidate in ('Tahoma', 'Arial', UI_FONT_FAMILY):
+        for candidate in ('Tahoma', 'Arial', 'Segoe UI'):
             if candidate.casefold() in available:
                 UI_FONT_FAMILY = available[candidate.casefold()]
                 break
