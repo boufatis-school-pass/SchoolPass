@@ -153,9 +153,34 @@ def _install_toplevel_background():
 _install_toplevel_background()
 
 
+UI_FONT_FAMILY = 'Tahoma'
+
+
+def _configure_arabic_fonts(root: Tk) -> str:
+    """Choose a Windows font with dependable Arabic glyph coverage and apply it globally."""
+    global UI_FONT_FAMILY
+    try:
+        available = {str(name).casefold(): str(name) for name in root.tk.call('font', 'families')}
+        for candidate in ('Tahoma', 'Arial', UI_FONT_FAMILY):
+            if candidate.casefold() in available:
+                UI_FONT_FAMILY = available[candidate.casefold()]
+                break
+        else:
+            UI_FONT_FAMILY = 'TkDefaultFont'
+        for name in ('TkDefaultFont', 'TkTextFont', 'TkMenuFont', 'TkHeadingFont', 'TkCaptionFont'):
+            try:
+                root.tk.call('font', 'configure', name, '-family', UI_FONT_FAMILY, '-size', 10)
+            except Exception:
+                pass
+        root.option_add('*Font', (UI_FONT_FAMILY, 10))
+    except Exception:
+        UI_FONT_FAMILY = 'Tahoma'
+    return UI_FONT_FAMILY
+
+
 def make_style(root: Tk, primary: str | None = None, secondary: str | None = None):
     """Apply the institutional light/dark visual system using readable contrast."""
-    style = ttk.Style(root)
+    _configure_arabic_fonts(root)\n    style = ttk.Style(root)
     try:
         style.theme_use('clam')
     except Exception:
@@ -194,39 +219,39 @@ def make_style(root: Tk, primary: str | None = None, secondary: str | None = Non
     bg, surface, ink, muted = palette['bg'], palette['surface'], palette['ink'], palette['muted']
     green, green2, gold, border = palette['green'], palette['green2'], palette['gold'], palette['border']
     root.configure(background=bg)
-    style.configure('.', font=('Segoe UI', 10), foreground=ink)
+    style.configure('.', font=(UI_FONT_FAMILY, 10), foreground=ink)
     style.configure('TFrame', background=bg)
     style.configure('Surface.TFrame', background=surface, relief='flat')
     style.configure('Sidebar.TFrame', background=green)
-    style.configure('TLabel', background=bg, foreground=ink, font=('Segoe UI', 9), anchor='e')
-    style.configure('Title.TLabel', background=bg, foreground=green2 if dark else green, font=('Segoe UI', 18, 'bold'))
-    style.configure('Subtitle.TLabel', background=bg, foreground=muted, font=('Segoe UI', 10))
+    style.configure('TLabel', background=bg, foreground=ink, font=(UI_FONT_FAMILY, 9), anchor='e')
+    style.configure('Title.TLabel', background=bg, foreground=green2 if dark else green, font=(UI_FONT_FAMILY, 18, 'bold'))
+    style.configure('Subtitle.TLabel', background=bg, foreground=muted, font=(UI_FONT_FAMILY, 10))
     style.configure('Badge.TLabel', background=palette['green_soft'], foreground=palette['sidebar_text'] if dark else green,
-                    padding=(9, 6), font=('Segoe UI', 9, 'bold'))
-    style.configure('Hint.TLabel', background=surface, foreground=muted, font=('Segoe UI', 9))
+                    padding=(9, 6), font=(UI_FONT_FAMILY, 9, 'bold'))
+    style.configure('Hint.TLabel', background=surface, foreground=muted, font=(UI_FONT_FAMILY, 9))
     style.configure('Status.TLabel', background=palette['green_soft'], foreground=ink, anchor='e', padding=(12, 6))
-    style.configure('Section.TLabel', background=surface, foreground=green2 if dark else green, font=('Segoe UI', 13, 'bold'))
-    style.configure('CardTitle.TLabel', background=surface, foreground=muted, font=('Segoe UI', 9, 'bold'))
-    style.configure('CardValue.TLabel', background=surface, foreground=palette['sidebar_muted'] if dark else green, font=('Segoe UI', 22, 'bold'))
-    style.configure('SidebarTitle.TLabel', background=green, foreground=palette['sidebar_text'], font=('Segoe UI', 18, 'bold'))
-    style.configure('SidebarSub.TLabel', background=green, foreground=palette['sidebar_muted'], font=('Segoe UI', 9))
+    style.configure('Section.TLabel', background=surface, foreground=green2 if dark else green, font=(UI_FONT_FAMILY, 13, 'bold'))
+    style.configure('CardTitle.TLabel', background=surface, foreground=muted, font=(UI_FONT_FAMILY, 9, 'bold'))
+    style.configure('CardValue.TLabel', background=surface, foreground=palette['sidebar_muted'] if dark else green, font=(UI_FONT_FAMILY, 22, 'bold'))
+    style.configure('SidebarTitle.TLabel', background=green, foreground=palette['sidebar_text'], font=(UI_FONT_FAMILY, 18, 'bold'))
+    style.configure('SidebarSub.TLabel', background=green, foreground=palette['sidebar_muted'], font=(UI_FONT_FAMILY, 9))
     style.configure('Nav.TButton', background=green, foreground='#EAF3EF', borderwidth=0,
-                    focusthickness=0, padding=(10, 8), anchor='e', font=('Segoe UI', 9, 'bold'))
+                    focusthickness=0, padding=(10, 8), anchor='e', font=(UI_FONT_FAMILY, 9, 'bold'))
     style.map('Nav.TButton', background=[('active', '#28624E' if dark else '#1B5B4A'), ('pressed', '#0B3028')],
               foreground=[('active', '#FFFFFF')])
     style.configure('TButton', background=palette['heading'], foreground=ink, borderwidth=0,
-                    focusthickness=0, padding=(9, 6), font=('Segoe UI', 9, 'bold'))
+                    focusthickness=0, padding=(9, 6), font=(UI_FONT_FAMILY, 9, 'bold'))
     style.map('TButton', background=[('active', palette['selected']), ('pressed', palette['selected'])])
     style.configure('Accent.TButton', background=green2, foreground='#FFFFFF', borderwidth=0,
-                    focusthickness=0, padding=(11, 7), font=('Segoe UI', 9, 'bold'))
+                    focusthickness=0, padding=(11, 7), font=(UI_FONT_FAMILY, 9, 'bold'))
     style.map('Accent.TButton', background=[('active', '#23775B'), ('pressed', '#14523E')],
               foreground=[('disabled', '#D6E2DD')])
     style.configure('Gold.TButton', background=gold, foreground='#27372F', borderwidth=0,
-                    padding=(10, 7), font=('Segoe UI', 9, 'bold'))
+                    padding=(10, 7), font=(UI_FONT_FAMILY, 9, 'bold'))
     style.map('Gold.TButton', background=[('active', '#CDA849'), ('pressed', '#B99036')])
-    style.configure('Treeview', font=('Segoe UI', 10), rowheight=35, background=surface,
+    style.configure('Treeview', font=(UI_FONT_FAMILY, 10), rowheight=35, background=surface,
                     fieldbackground=surface, foreground=ink, borderwidth=0, relief='flat')
-    style.configure('Treeview.Heading', font=('Segoe UI', 9, 'bold'), background=palette['heading'],
+    style.configure('Treeview.Heading', font=(UI_FONT_FAMILY, 9, 'bold'), background=palette['heading'],
                     foreground=ink, padding=(8, 8), relief='flat')
     style.map('Treeview', background=[('selected', palette['selected'])], foreground=[('selected', ink)])
     style.configure('TEntry', padding=(9, 7), fieldbackground=palette['field'], foreground=ink, borderwidth=1, relief='solid', lightcolor=border, darkcolor=border)
@@ -234,7 +259,7 @@ def make_style(root: Tk, primary: str | None = None, secondary: str | None = Non
     style.configure('TCombobox', padding=(9, 7), fieldbackground=palette['field'], foreground=ink, borderwidth=1, relief='solid', lightcolor=border, darkcolor=border)
     style.map('TCombobox', fieldbackground=[('readonly', palette['field']), ('focus', palette['field'])], lightcolor=[('focus', green2)], darkcolor=[('focus', green2)])
     style.configure('TNotebook', background=bg, borderwidth=0)
-    style.configure('TNotebook.Tab', padding=(15, 10), font=('Segoe UI', 9, 'bold'))
+    style.configure('TNotebook.Tab', padding=(15, 10), font=(UI_FONT_FAMILY, 9, 'bold'))
     style.configure('Horizontal.TProgressbar', troughcolor=border, background=green2)
     style.configure('Vertical.TScrollbar', background=palette['heading'], troughcolor=bg,
                     bordercolor=bg, arrowcolor=muted, width=11)
@@ -244,8 +269,8 @@ def make_style(root: Tk, primary: str | None = None, secondary: str | None = Non
               foreground=[('readonly', ink)])
     style.map('TNotebook.Tab', background=[('selected', surface), ('active', palette['selected'])],
               foreground=[('selected', green if not dark else palette['sidebar_text'])])
-    style.configure('Alert.TLabel', background=palette['alert_bg'], foreground=palette['alert_fg'], padding=(9, 6), font=('Segoe UI', 9, 'bold'))
-    style.configure('Good.TLabel', background=palette['good_bg'], foreground=palette['good_fg'], padding=(9, 6), font=('Segoe UI', 9, 'bold'))
+    style.configure('Alert.TLabel', background=palette['alert_bg'], foreground=palette['alert_fg'], padding=(9, 6), font=(UI_FONT_FAMILY, 9, 'bold'))
+    style.configure('Good.TLabel', background=palette['good_bg'], foreground=palette['good_fg'], padding=(9, 6), font=(UI_FONT_FAMILY, 9, 'bold'))
 
 
 RTL_SHAPING_ENABLED = True
@@ -1002,7 +1027,7 @@ class RecordForm:
             add_row(form, 'reason', 'ملاحظة (اختياري)')
             rule_box = ttk.Frame(form, relief='groove', borderwidth=1)
             rule_box.pack(fill=X, pady=7)
-            ttk.Label(rule_box, text='قاعدة قبول تبرير الغياب', font=('Segoe UI', 9, 'bold')).pack(anchor=E, padx=8, pady=(4, 0))
+            ttk.Label(rule_box, text='قاعدة قبول تبرير الغياب', font=(UI_FONT_FAMILY, 9, 'bold')).pack(anchor=E, padx=8, pady=(4, 0))
             self.rule_label = ttk.Label(rule_box, text='اختر تاريخ بداية الغياب لتحديد طريقة التبرير.', anchor=E, wraplength=560)
             self.rule_label.pack(fill=X, padx=10, pady=6)
             self.proof_choices = {
@@ -1023,7 +1048,7 @@ class RecordForm:
             ttk.Checkbutton(self.medical_frame, text='أؤكد استلام الشهادة الطبية والتحقق منها.',
                             variable=self.check_vars['certificate_present']).pack(anchor=E, padx=7, pady=6)
             self.guardian_frame = ttk.Frame(form, relief='groove', borderwidth=1)
-            ttk.Label(self.guardian_frame, text='بيانات ولي الأمر — يجب أن يكون حاضرًا فعليًا', font=('Segoe UI', 9, 'bold')).pack(anchor=E, padx=6, pady=4)
+            ttk.Label(self.guardian_frame, text='بيانات ولي الأمر — يجب أن يكون حاضرًا فعليًا', font=(UI_FONT_FAMILY, 9, 'bold')).pack(anchor=E, padx=6, pady=4)
             add_row(self.guardian_frame, 'guardian_name', 'الاسم الكامل لولي الأمر')
             add_row(self.guardian_frame, 'relationship', 'صلة القرابة')
             add_row(self.guardian_frame, 'national_id', 'رقم بطاقة الهوية الوطنية')
@@ -1031,7 +1056,7 @@ class RecordForm:
             ttk.Checkbutton(self.guardian_frame, text='أؤكد حضور ولي الأمر شخصيًا إلى الإدارة والتحقق من هويته.',
                             variable=self.check_vars['guardian_present']).pack(anchor=E, padx=7, pady=6)
             self.other_frame = ttk.Frame(form, relief='groove', borderwidth=1)
-            ttk.Label(self.other_frame, text='تفاصيل التبرير الآخر', font=('Segoe UI', 9, 'bold')).pack(anchor=E, padx=6, pady=4)
+            ttk.Label(self.other_frame, text='تفاصيل التبرير الآخر', font=(UI_FONT_FAMILY, 9, 'bold')).pack(anchor=E, padx=6, pady=4)
             add_row(self.other_frame, 'other_reason', 'اكتب سبب التبرير')
             self.method_combo.bind('<<ComboboxSelected>>', lambda _e: self._refresh_absence_method())
             self._update_absence_rule()
@@ -1044,7 +1069,7 @@ class RecordForm:
                                                values=tuple(self.special_options), justify='right')
             self.special_combo.pack(side=RIGHT, fill=X, expand=True)
             self.expulsion_frame = ttk.Frame(form, relief='groove', borderwidth=1)
-            ttk.Label(self.expulsion_frame, text='معلومات الطرد من الحصة', font=('Segoe UI', 9, 'bold')).pack(anchor=E, padx=6, pady=4)
+            ttk.Label(self.expulsion_frame, text='معلومات الطرد من الحصة', font=(UI_FONT_FAMILY, 9, 'bold')).pack(anchor=E, padx=6, pady=4)
             teacher_rows = core.get_teachers()
             teacher_names = sorted({r['teacher_name'] for r in teacher_rows}, key=str.casefold)
             subjects = sorted({r['subject'] for r in teacher_rows}, key=str.casefold)
@@ -1636,41 +1661,116 @@ class SchoolPassApp:
 
         sidebar_scroll = ScrollableFrame(shell, inner_style='Sidebar.TFrame',
                                          canvas_background='#22312C' if core.setting('theme', 'light') == 'dark' else core.get_theme_colors()[0],
-                                         width=238)
+                                         width=250)
         sidebar_scroll.pack(side=RIGHT, fill=Y)
-        sidebar_scroll.configure(width=238)
+        sidebar_scroll.configure(width=250)
         self.sidebar_scroll = sidebar_scroll
         sidebar = sidebar_scroll.inner
+        sidebar_bg = '#22312C' if core.setting('theme', 'light') == 'dark' else core.get_theme_colors()[0]
+        nav_text = '#FFFFFF'
+        nav_hover = '#28624E' if core.setting('theme', 'light') == 'dark' else '#1B5B4A'
         brand = ttk.Frame(sidebar, style='Sidebar.TFrame')
-        brand.pack(fill=X, padx=18, pady=(25, 22))
+        brand.pack(fill=X, padx=16, pady=(22, 16))
         ttk.Label(brand, text='SchoolPass', style='SidebarTitle.TLabel').pack(anchor=E)
         ttk.Label(brand, text='إدارة رخص الدخول والخروج', style='SidebarSub.TLabel').pack(anchor=E, pady=(5, 0))
-        ttk.Frame(sidebar, height=1, style='Sidebar.TFrame').pack(fill=X, padx=16, pady=(0, 12))
+        ttk.Frame(sidebar, height=1, style='Sidebar.TFrame').pack(fill=X, padx=14, pady=(0, 12))
 
-        def nav(label, command):
-            ttk.Button(sidebar, text=label, command=command, style='Nav.TButton').pack(fill=X, padx=10, pady=2)
+        def rounded_nav(label, command, *, group=False, indent=0):
+            """Native Canvas pill button: reliable rounded shape and Arabic text on Windows."""
+            height = 42
+            canvas = Canvas(sidebar, height=height, highlightthickness=0, bd=0,
+                            background=sidebar_bg, cursor='hand2')
+            canvas.pack(fill=X, padx=(10 + indent, 10), pady=3)
+            state = {'hover': False, 'open': False}
+            shape = canvas.create_polygon(10, 1, 220, 1, 229, 1, 238, 10, 238, 32,
+                                          229, 41, 10, 41, 1, 32, 1, 10,
+                                          smooth=True, splinesteps=18, fill=sidebar_bg, outline='')
+            text_id = canvas.create_text(220, 21, text=rtl_display(label), fill=nav_text,
+                                         anchor='e', font=(UI_FONT_FAMILY, 10, 'bold'))
+            def redraw(event=None):
+                width = max(170, int(event.width) if event else int(canvas.winfo_width() or 230))
+                points = [10,1,width-10,1,width-2,8,width-2,34,width-10,41,10,41,2,34,2,8]
+                canvas.coords(shape, *points)
+                canvas.coords(text_id, width-17, 21)
+                canvas.itemconfigure(shape, fill=nav_hover if state['hover'] else sidebar_bg)
+            def enter(_event=None):
+                state['hover'] = True
+                redraw()
+            def leave(_event=None):
+                state['hover'] = False
+                redraw()
+            def click(_event=None):
+                command()
+                return 'break'
+            canvas.bind('<Configure>', redraw)
+            canvas.bind('<Enter>', enter)
+            canvas.bind('<Leave>', leave)
+            canvas.bind('<Button-1>', click)
+            canvas.bind('<Return>', click)
+            canvas.bind('<space>', click)
+            return canvas
 
-        nav('⌂   لوحة التحكم', self.refresh_all)
-        nav('＋   رخصة الدخول — تأخر', lambda: RecordForm(self, 'late'))
-        nav('↩   رخصة الدخول — عودة بعد الغياب', lambda: RecordForm(self, 'absence_return'))
-        nav('⚑   رخصة الدخول — طرد / إدارة', lambda: RecordForm(self, 'special_entry'))
-        nav('⇥   رخصة خروج استثنائي', lambda: RecordForm(self, 'exit_permit'))
-        nav('▤   إدارة التلاميذ', self.manage_students)
-        nav('▥   سجل العمليات والتصفية', self.open_logs)
-        nav('▦   الإحصائيات والرسوم البيانية', self.show_stats)
-        nav('▧   التقارير الشهرية', self.monthly_report)
-        nav('!   تنبيهات الخروج دون عودة', self.show_open_exits)
+        rounded_nav('⌂  لوحة التحكم', self.refresh_all)
+        self.nav_groups = {}
+        def add_group(key, title, entries, expanded=False):
+            holder = ttk.Frame(sidebar, style='Sidebar.TFrame')
+            holder.pack(fill=X, padx=0, pady=(2, 3))
+            body = ttk.Frame(holder, style='Sidebar.TFrame')
+            state = {'open': bool(expanded)}
+            def toggle():
+                state['open'] = not state['open']
+                if state['open']:
+                    body.pack(fill=X, pady=(1, 2))
+                else:
+                    body.pack_forget()
+                header_label = ('⌄  ' if state['open'] else '‹  ') + title
+                header.itemconfigure(header_text, text=rtl_display(header_label))
+            header = Canvas(holder, height=43, highlightthickness=0, bd=0,
+                            background=sidebar_bg, cursor='hand2')
+            header.pack(fill=X, padx=10, pady=2)
+            header_shape = header.create_polygon(10,1,220,1,229,9,229,34,220,42,10,42,1,34,1,9,
+                                                 smooth=True, splinesteps=18, fill='#315B4B', outline='')
+            header_text = header.create_text(212,21,text=rtl_display(('⌄  ' if expanded else '‹  ')+title),
+                                             fill='#FFFFFF',anchor='e',font=(UI_FONT_FAMILY,10,'bold'))
+            def header_resize(event):
+                w=max(170,int(event.width)); header.coords(header_shape,10,1,w-10,1,w-2,9,w-2,34,w-10,42,10,42,2,34,2,9)
+                header.coords(header_text,w-17,21)
+            header.bind('<Configure>',header_resize)
+            header.bind('<Button-1>',lambda _e:toggle())
+            header.bind('<Enter>',lambda _e:header.itemconfigure(header_shape,fill=nav_hover))
+            header.bind('<Leave>',lambda _e:header.itemconfigure(header_shape,fill='#315B4B'))
+            for label, command in entries:
+                rounded_nav(label, command, indent=12)
+            if expanded:
+                body.pack(fill=X, pady=(1,2))
+            self.nav_groups[key] = {'header':header,'body':body,'state':state,'toggle':toggle}
+
+        add_group('permits','إصدار الرخص',[
+            ('＋  رخصة دخول — تأخر',lambda:RecordForm(self,'late')),
+            ('↩  عودة بعد الغياب',lambda:RecordForm(self,'absence_return')),
+            ('⚑  دخول خاص — طرد / إدارة',lambda:RecordForm(self,'special_entry')),
+            ('⇥  خروج استثنائي',lambda:RecordForm(self,'exit_permit')),
+        ],expanded=True)
+        add_group('students','إدارة التلاميذ',[
+            ('▤  ملفات التلاميذ',self.manage_students),
+        ])
+        add_group('followup','المتابعة والتقارير',[
+            ('▥  سجل العمليات والتصفية',self.open_logs),
+            ('▦  الإحصائيات والرسوم',self.show_stats),
+            ('▧  التقارير الشهرية',self.monthly_report),
+            ('!  حالات الخروج المفتوحة',self.show_open_exits),
+        ])
         if self.current_user['role'] == 'admin':
-            ttk.Frame(sidebar, height=1, style='Sidebar.TFrame').pack(fill=X, padx=16, pady=9)
-            ttk.Label(sidebar, text='إدارة النظام', style='SidebarSub.TLabel').pack(anchor=E, padx=18, pady=(0, 4))
-            nav('◷   التقرير اليومي التفصيلي A4', self.daily_summary)
-            nav('♙   إدارة الأساتذة والمواد', self.manage_teachers)
-            nav('♙   المستخدمون والصلاحيات', self.manage_users)
-            nav('▣   النسخ الاحتياطي والاستعادة', self.backup_db)
-            nav('⚙   إعدادات المؤسسة والطباعة', self.settings_dialog)
-            nav('≡   سجل التدقيق', self.audit_view)
+            add_group('admin','إدارة النظام',[
+                ('◷  التقرير اليومي التفصيلي A4',self.daily_summary),
+                ('♙  إدارة الأساتذة والمواد',self.manage_teachers),
+                ('♙  المستخدمون والصلاحيات',self.manage_users),
+                ('▣  النسخ الاحتياطي والاستعادة',self.backup_db),
+                ('⚙  إعدادات المؤسسة والطباعة',self.settings_dialog),
+                ('≡  سجل التدقيق',self.audit_view),
+            ])
         ttk.Frame(sidebar, style='Sidebar.TFrame').pack(fill=BOTH, expand=True)
-        ttk.Label(sidebar, text=f'الإصدار الرسمي {APP_VERSION}', style='SidebarSub.TLabel').pack(anchor=E, padx=18, pady=16)
+        ttk.Label(sidebar, text=f'الإصدار الرسمي {APP_VERSION}', style='SidebarSub.TLabel').pack(anchor=E, padx=16, pady=14)
 
         content_outer = ttk.Frame(shell)
         content_outer.pack(side=LEFT, fill=BOTH, expand=True)
@@ -1941,7 +2041,7 @@ class SchoolPassApp:
             val = round(maximum*tick/3)
             yy = bottom - (bottom-top)*tick/3
             c.create_line(left, yy, right, yy, fill=grid)
-            c.create_text(left-7, yy, text=str(val), anchor='e', fill=label_color, font=('Segoe UI', 7))
+            c.create_text(left-7, yy, text=str(val), anchor='e', fill=label_color, font=(UI_FONT_FAMILY, 7))
         for i, label in enumerate(data['labels']):
             base_x = left + i*group_w + group_w/2
             for j, (key, _title, color) in enumerate(names):
@@ -1951,11 +2051,11 @@ class SchoolPassApp:
                 if v:
                     c.create_rectangle(x, bottom-bh, x+bar_w-1, bottom, fill=color, outline='')
             if period == 'day' or n <= 7 or i % 5 == 0 or i == n-1:
-                c.create_text(base_x, bottom+12, text=label, fill=label_color, font=('Segoe UI', 7))
+                c.create_text(base_x, bottom+12, text=label, fill=label_color, font=(UI_FONT_FAMILY, 7))
         legend_x = right-6
         for key, title, color in reversed(names):
             c.create_rectangle(legend_x-72, 2, legend_x-64, 10, fill=color, outline='')
-            c.create_text(legend_x-77, 6, text=title, anchor='e', fill=label_color, font=('Segoe UI', 7))
+            c.create_text(legend_x-77, 6, text=title, anchor='e', fill=label_color, font=(UI_FONT_FAMILY, 7))
             legend_x -= 92
 
     def refresh_dashboard(self):
@@ -2058,7 +2158,7 @@ class SchoolPassApp:
         for r in rows:
             d=json.loads(r['details_json'] or '{}')
             tree.insert('',END,iid=str(r['id']),values=(r['record_no'],r['student_name'],r['class_name'],r['issued_at'] or r['created_at'],d.get('guardian_name','—'),r['supervisor'] or '—'))
-        ttk.Label(win,text=f"عدد التلاميذ الذين لم تُسجل عودتهم: {len(rows)}",font=('Segoe UI',10,'bold')).pack(pady=(0,8))
+        ttk.Label(win,text=f"عدد التلاميذ الذين لم تُسجل عودتهم: {len(rows)}",font=(UI_FONT_FAMILY,10,'bold')).pack(pady=(0,8))
         ttk.Button(win,text='عرض الرخصة المحددة',command=lambda: self.show_record(int(tree.selection()[0])) if tree.selection() else messagebox.showinfo('اختيار', 'حدد رخصة أولًا.', parent=win)).pack(pady=(0,10))
 
     def clear_quick_search(self):
@@ -2757,20 +2857,20 @@ class SchoolPassApp:
                     ('special_entry','دخول خاص','#B85A45'),('exit_permit','خروج','#2D8062'),('exit_return','إثبات عودة','#8A78B7')]
             mx=max([1]+[n for arr in data['series'].values() for n in arr]); gw=(r-l)/max(1,len(data['labels'])); bw=max(2,min(10,gw/5))
             for tick in range(4):
-                y=b-(b-t)*tick/3; chart.create_line(l,y,r,y,fill='#EDF2EF'); chart.create_text(l-8,y,text=str(round(mx*tick/3)),anchor='e',font=('Segoe UI',8),fill='#667A73')
+                y=b-(b-t)*tick/3; chart.create_line(l,y,r,y,fill='#EDF2EF'); chart.create_text(l-8,y,text=str(round(mx*tick/3)),anchor='e',font=(UI_FONT_FAMILY,8),fill='#667A73')
             for i,lab in enumerate(data['labels']):
                 cx=l+i*gw+gw/2
                 for j,(key,_name,color) in enumerate(series):
                     n=data['series'][key][i]; bh=(b-t)*n/mx
                     if n: chart.create_rectangle(cx+(j-1.5)*bw,b-bh,cx+(j-1.5)*bw+bw-1,b,fill=color,outline='')
-                if len(data['labels'])<=10 or i%5==0 or i==len(data['labels'])-1: chart.create_text(cx,b+13,text=lab,font=('Segoe UI',7),fill='#667A73')
+                if len(data['labels'])<=10 or i%5==0 or i==len(data['labels'])-1: chart.create_text(cx,b+13,text=lab,font=(UI_FONT_FAMILY,7),fill='#667A73')
             x=r-5
             for _k,label,color in reversed(series):
-                chart.create_rectangle(x-88,3,x-80,11,fill=color,outline=''); chart.create_text(x-92,7,text=label,anchor='e',font=('Segoe UI',8),fill='#52665E'); x-=110
+                chart.create_rectangle(x-88,3,x-80,11,fill=color,outline=''); chart.create_text(x-92,7,text=label,anchor='e',font=(UI_FONT_FAMILY,8),fill='#52665E'); x-=110
         combo.bind('<<ComboboxSelected>>',draw_chart)
         frame=ttk.Frame(win);frame.pack(fill=BOTH,expand=True,padx=18,pady=8)
         text_widget=__import__('tkinter').Text(
-            frame, wrap='word', font=('Segoe UI',10), height=14,
+            frame, wrap='word', font=(UI_FONT_FAMILY,10), height=14,
             background=('#293B34' if core.setting('theme','light') == 'dark' else '#F8FBF9'),
             foreground=('#E8F0EB' if core.setting('theme','light') == 'dark' else '#24352E'),
             insertbackground=('#E8F0EB' if core.setting('theme','light') == 'dark' else '#24352E'),
