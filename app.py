@@ -1675,10 +1675,10 @@ class SchoolPassApp:
         ttk.Label(brand, text='إدارة رخص الدخول والخروج', style='SidebarSub.TLabel').pack(anchor=E, pady=(5, 0))
         ttk.Frame(sidebar, height=1, style='Sidebar.TFrame').pack(fill=X, padx=14, pady=(0, 12))
 
-        def rounded_nav(label, command, *, group=False, indent=0):
+        def rounded_nav(label, command, *, parent=None, group=False, indent=0):
             """Native Canvas pill button: reliable rounded shape and Arabic text on Windows."""
             height = 42
-            canvas = Canvas(sidebar, height=height, highlightthickness=0, bd=0,
+            canvas = Canvas(parent or sidebar, height=height, highlightthickness=0, bd=0,
                             background=sidebar_bg, cursor='hand2')
             canvas.pack(fill=X, padx=(10 + indent, 10), pady=3)
             state = {'hover': False, 'open': False}
@@ -1740,7 +1740,7 @@ class SchoolPassApp:
             header.bind('<Enter>',lambda _e:header.itemconfigure(header_shape,fill=nav_hover))
             header.bind('<Leave>',lambda _e:header.itemconfigure(header_shape,fill='#315B4B'))
             for label, command in entries:
-                rounded_nav(label, command, indent=12)
+                rounded_nav(label, command, parent=body, indent=12)
             if expanded:
                 body.pack(fill=X, pady=(1,2))
             self.nav_groups[key] = {'header':header,'body':body,'state':state,'toggle':toggle}
