@@ -322,6 +322,17 @@ class TestGuiSmoke(unittest.TestCase):
         self.assertFalse(self.app._single_instance())
         self.app._INSTANCE_LOCK.close(); self.app._INSTANCE_LOCK = None
 
+    def test_admin_teacher_register_window_displays_import_and_template_actions(self):
+        app = self.make_app(self.admin)
+        COMMANDS.clear()
+        Widget.registry.clear()
+        app.manage_teachers()
+        texts = {widget.kw.get("text") for widget in Widget.registry if isinstance(widget.kw.get("text"), str)}
+        self.assertIn(self.app.rtl_display("إضافة أستاذ"), texts)
+        self.assertIn(self.app.rtl_display("استيراد Excel / CSV"), texts)
+        self.assertIn(self.app.rtl_display("تنزيل قالب Excel"), texts)
+        self.assertIn(self.app.rtl_display("النموذج المعتمد للاستيراد: اللقب، الاسم، المادة — ويمكن أيضًا قراءة القالب القديم باسم الأستاذ والمادة"), texts)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

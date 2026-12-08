@@ -106,5 +106,37 @@ class TestProfessionalFeatures(unittest.TestCase):
         self.assertIsNone(core.find_open_exit_for_student(self.s1['student_key']))
 
 
+
+    def test_query_records_page_returns_bounded_rows_and_exact_total(self):
+        page_one = core.query_records_page(self.admin, {}, limit=1, offset=0)
+        page_two = core.query_records_page(self.admin, {}, limit=1, offset=1)
+        self.assertEqual(page_one["total"], 2)
+        self.assertEqual(len(page_one["rows"]), 1)
+        self.assertEqual(len(page_two["rows"]), 1)
+        self.assertNotEqual(page_one["rows"][0]["id"], page_two["rows"][0]["id"])
+        with self.assertRaises(ValueError):
+            core.query_records_page(self.admin, {"date_from": "not-a-date"}, limit=20)
+
+    def test_open_exits_report_is_a4_and_contains_current_open_permits(self):
+        with mock.patch.object(core, "protect_sensitive_text", side_effect=lambda value: "DPAPI1:" + value):
+            permit = core.create_exit_permit(
+                self.s1, self.supervisor, "موعد طبي", "ولي تجريبي", "الأب", "1234567890")
+        target = Path(tempfile.mkdtemp(dir=testenv.ROOT)) / "open-exits.pdf"
+        with mock.patch.object(core, "_font_setup", return_value="Helvetica"), \
+             mock.patch.object(core, "_arabic_visual", side_effect=lambda value: "X" * len(str(value))):
+            out = core.create_open_exits_report_pdf(target, self.admin)
+        self.assertTrue(out.exists())
+        self.assertGreater(out.stat().st_size, 700)
+        from pypdf import PdfReader
+        reader = PdfReader(str(out))
+        self.assertEqual(len(reader.pages), 1)
+        self.assertGreater(float(reader.pages[0].mediabox.width), float(reader.pages[0].mediabox.height))
+        core.return_from_exit(permit["id"], self.supervisor)
+        second = Path(tempfile.mkdtemp(dir=testenv.ROOT)) / "no-open-exits.pdf"
+        with mock.patch.object(core, "_font_setup", return_value="Helvetica"), \
+             mock.patch.object(core, "_arabic_visual", side_effect=lambda value: "X" * len(str(value))):
+            empty = core.create_open_exits_report_pdf(second, self.admin)
+        self.assertGreater(empty.stat().st_size, 600)
+
 if __name__ == '__main__':
     unittest.main()

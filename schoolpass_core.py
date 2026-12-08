@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 APP_NAME = "SchoolPass"
-APP_VERSION = "4.9.7"
+APP_VERSION = "4.9.9"
 SCHOOL_NAME = "ثانوية المجاهد بسجراري لخضر بوفاطيس"
 MINISTRY_NAME = "الجمهورية الجزائرية الديمقراطية الشعبية — وزارة التربية الوطنية"
 QR_VALIDITY_HOURS = 2
@@ -847,31 +847,46 @@ def import_students(path: str, user_id, deactivate_missing: bool = False) -> Imp
 
 # ----------------------------------------------------------------------------- teachers
 def _teacher_rows_from_matrix(rows: list[list[str]]) -> list[dict]:
-    """Read teacher name/subject columns from a CSV/XLSX matrix using Arabic or English headers."""
-    name_headers = {"اسم الأستاذ", "اسم الاستاذ", "الأستاذ", "الاستاذ", "اسم المعلم", "teacher", "teacher name", "name"}
+    """Read the new surname/first-name/subject template and legacy full-name files."""
+    last_headers = {"اللقب", "اللقب العائلي", "اسم العائلة", "last name", "surname", "family name"}
+    first_headers = {"الاسم", "الاسم الشخصي", "الاسم الأول", "first name", "given name", "prenom"}
+    full_name_headers = {"اسم الأستاذ", "اسم الاستاذ", "الأستاذ", "الاستاذ", "اسم المعلم",
+                         "teacher", "teacher name", "name", "full name"}
     subject_headers = {"المادة", "المادة الدراسية", "التخصص", "subject", "discipline"}
     for header_row, row in enumerate(rows):
         headers = [_norm_header(v).strip().casefold() for v in row]
-        name_idx = next((i for i, h in enumerate(headers) if h in name_headers or any(x in h for x in ("اسم الأستاذ", "اسم الاستاذ", "teacher name"))), None)
-        subject_idx = next((i for i, h in enumerate(headers) if h in subject_headers or "المادة" in h or "subject" in h), None)
-        if name_idx is None or subject_idx is None:
+        last_idx = next((i for i, h in enumerate(headers) if h in last_headers), None)
+        first_idx = next((i for i, h in enumerate(headers) if h in first_headers), None)
+        full_idx = next((i for i, h in enumerate(headers)
+                         if h in full_name_headers or any(x in h for x in ("اسم الأستاذ", "اسم الاستاذ", "teacher name"))), None)
+        subject_idx = next((i for i, h in enumerate(headers)
+                            if h in subject_headers or "المادة" in h or "subject" in h), None)
+        has_split_name = last_idx is not None and first_idx is not None
+        if subject_idx is None or (not has_split_name and full_idx is None):
             continue
         result, seen = [], set()
         for data_row in rows[header_row + 1:]:
             cells = list(data_row) + [""] * max(0, len(headers) - len(data_row))
-            name = " ".join(str(cells[name_idx] or "").replace("\u200f", "").split()).strip()
-            subject = " ".join(str(cells[subject_idx] or "").replace("\u200f", "").split()).strip()
+            clean = lambda value: " ".join(str(value or "").replace("\u200f", "").replace("\u200e", "").split()).strip()
+            if has_split_name:
+                last_name = clean(cells[last_idx])
+                first_name = clean(cells[first_idx])
+                if not last_name or not first_name:
+                    continue
+                name = f"{last_name} {first_name}"
+            else:
+                name = clean(cells[full_idx])
+            subject = clean(cells[subject_idx])
             if not name or not subject:
                 continue
             if len(name) > 100 or len(subject) > 80:
-                raise ValueError("اسم الأستاذ يجب ألا يتجاوز 100 حرف والمادة 80 حرفًا.")
+                raise ValueError("اللقب والاسم مجتمعين يجب ألا يتجاوزا 100 حرف والمادة 80 حرفًا.")
             key = (name.casefold(), subject.casefold())
             if key not in seen:
                 result.append({"teacher_name": name, "subject": subject})
                 seen.add(key)
         return result
-    raise ValueError("لم أجد عمودي «اسم الأستاذ» و«المادة» في الملف.")
-
+    raise ValueError("لم أجد أعمدة «اللقب» و«الاسم» و«المادة»، أو قالب الاسم الكامل القديم مع «المادة».")
 
 def read_teachers_file(path: str) -> list[dict]:
     """Read a teachers CSV/XLSX file without modifying the live database."""
@@ -976,12 +991,31 @@ def set_teacher_active_as(actor, teacher_id: int, active: bool) -> None:
 
 
 def write_teachers_template(path: str) -> Path:
+    """Create a clean three-column Arabic Excel template (or compatible CSV template)."""
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    with out.open("w", encoding="utf-8-sig", newline="") as handle:
-        csv.writer(handle).writerow(["اسم الأستاذ", "المادة"])
+    headers = ["اللقب", "الاسم", "المادة"]
+    if out.suffix.lower() == ".xlsx":
+        from openpyxl import Workbook
+        from openpyxl.styles import Alignment, Font, PatternFill
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = "قائمة الأساتذة"
+        sheet.append(headers)
+        for cell in sheet[1]:
+            cell.font = Font(name="Tahoma", bold=True, color="FFFFFF")
+            cell.fill = PatternFill("solid", fgColor="185A8D")
+            cell.alignment = Alignment(horizontal="right", vertical="center")
+        for column, width in (("A", 24), ("B", 24), ("C", 28)):
+            sheet.column_dimensions[column].width = width
+        sheet.row_dimensions[1].height = 26
+        sheet.freeze_panes = "A2"
+        sheet.auto_filter.ref = "A1:C1"
+        workbook.save(out)
+    else:
+        with out.open("w", encoding="utf-8-sig", newline="") as handle:
+            csv.writer(handle).writerow(headers)
     return out
-
 
 def student_name(row) -> str:
     return (str(row["last_name"]) + " " + str(row["first_name"])).strip()
@@ -1741,6 +1775,60 @@ def query_records(user_id, filters: dict | None = None) -> list[dict]:
         return [dict(row) for row in conn.execute(sql, params).fetchall()]
 
 
+def query_records_page(user_id, filters: dict | None = None, *, limit: int = 200, offset: int = 0) -> dict:
+    """Return one bounded page plus its exact filtered count; exports remain unbounded."""
+    require_user(user_id)
+    try:
+        limit = max(1, min(500, int(limit)))
+        offset = max(0, int(offset))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("إعدادات صفحات السجل غير صحيحة.") from exc
+    filters = filters or {}
+    clauses = ["1=1"]
+    params: list[object] = []
+    query = str(filters.get("query", "")).strip()
+    if query:
+        clauses.append("(r.record_no LIKE ? OR r.student_name LIKE ? OR r.student_key LIKE ? OR r.class_name LIKE ? OR r.reason LIKE ? OR COALESCE(u.display_name,'') LIKE ?)")
+        term = f"%{query}%"
+        params.extend([term] * 6)
+    for key, column in (("kind", "r.kind"), ("status", "r.status"), ("class_name", "r.class_name"), ("user_id", "r.user_id")):
+        value = filters.get(key)
+        if value not in (None, "", "الكل"):
+            clauses.append(f"{column}=?")
+            params.append(value)
+    date_from = str(filters.get("date_from", "")).strip()
+    date_to = str(filters.get("date_to", "")).strip()
+    for value, label in ((date_from, "بداية"), (date_to, "نهاية")):
+        if value:
+            try:
+                datetime.strptime(value, "%Y-%m-%d")
+            except ValueError as exc:
+                raise ValueError(f"تاريخ {label} يجب أن يكون بصيغة YYYY-MM-DD.") from exc
+    if date_from and date_to and date_from > date_to:
+        raise ValueError("تاريخ البداية يجب ألا يتجاوز تاريخ النهاية.")
+    date_expr = "substr(COALESCE(NULLIF(r.issued_at,''),r.created_at),1,10)"
+    if date_from:
+        clauses.append(f"{date_expr}>=?")
+        params.append(date_from)
+    if date_to:
+        clauses.append(f"{date_expr}<=?")
+        params.append(date_to)
+    where_sql = " AND ".join(clauses)
+    with db_connect() as conn:
+        total = int(conn.execute(
+            "SELECT COUNT(*) FROM records r LEFT JOIN users u ON u.id=r.user_id WHERE " + where_sql,
+            params
+        ).fetchone()[0])
+        rows = conn.execute(
+            "SELECT r.*,u.display_name AS supervisor FROM records r "
+            "LEFT JOIN users u ON u.id=r.user_id WHERE " + where_sql +
+            " ORDER BY r.id DESC LIMIT ? OFFSET ?",
+            params + [limit, offset]
+        ).fetchall()
+    return {"rows": [dict(row) for row in rows], "total": total,
+            "limit": limit, "offset": offset}
+
+
 def export_filtered_records_csv(path: str, user_id, filters: dict | None = None) -> int:
     """Export exactly the current filtered result set (UTF-8 BOM; spreadsheet-safe)."""
     user = require_user(user_id)
@@ -1758,71 +1846,249 @@ def export_filtered_records_csv(path: str, user_id, filters: dict | None = None)
 
 
 def create_filtered_records_report_pdf(dest_path, filters: dict | None, user_id) -> Path:
-    """Create a printable A4-landscape PDF of the filtered records without touching permit artwork."""
+    """Create a branded, multi-page A4 Arabic register with wrapped text and visible numbering."""
     user = require_user(user_id)
     rows = query_records(user_id, filters)
     from reportlab.pdfgen import canvas
     from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib import colors
+
     out = Path(dest_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     page_w, page_h = landscape(A4)
     font = _font_setup()
-    c = canvas.Canvas(str(out), pagesize=(page_w, page_h))
+    c = canvas.Canvas(str(out), pagesize=(page_w, page_h), pageCompression=1)
     c.setTitle("SchoolPass — تقرير سجل العمليات")
     c.setAuthor(APP_NAME)
     school = setting("school_name", SCHOOL_NAME)
-    cols = [("الرقم", 38*MM), ("النوع", 48*MM), ("التلميذ", 57*MM), ("القسم", 37*MM),
-            ("التاريخ والوقت", 37*MM), ("المشرف", 34*MM), ("الحالة", 23*MM)]
-    margin = 9*MM
-    def header(page_no):
-        c.setFillColorRGB(0.06, 0.24, 0.19)
-        c.setFont(font, 13)
-        c.drawRightString(page_w-margin, page_h-12*MM, _arabic_visual("تقرير سجل العمليات"))
-        c.setFillColorRGB(0.28, 0.36, 0.32)
+    margin = 8 * MM
+    columns = [
+        (10 * MM, "م"), (36 * MM, "رقم الرخصة"), (42 * MM, "نوع العملية"),
+        (52 * MM, "التلميذ"), (34 * MM, "القسم"), (40 * MM, "التاريخ والوقت"),
+        (34 * MM, "المشرف"), (25 * MM, "الحالة"),
+    ]
+    table_w = sum(width for width, _ in columns)
+    usable_w = page_w - 2 * margin
+    if table_w > usable_w:
+        raise RuntimeError("تعذر ضبط أعمدة التقرير ضمن عرض ورقة A4.")
+    table_right = page_w - margin - (usable_w - table_w) / 2
+    page_no, y = 0, 0.0
+    generated = datetime.now().strftime("%Y-%m-%d %H:%M")
+    filter_text = []
+    if filters:
+        if filters.get("date_from"): filter_text.append(f"من {filters['date_from']}")
+        if filters.get("date_to"): filter_text.append(f"إلى {filters['date_to']}")
+        if filters.get("kind"): filter_text.append(str(filters["kind"]))
+        if filters.get("status"): filter_text.append(str(filters["status"]))
+        if filters.get("class_name"): filter_text.append(f"القسم: {filters['class_name']}")
+    subtitle = " — ".join(filter_text) if filter_text else "جميع العمليات المطابقة"
+
+    def visual(value):
+        return _arabic_visual(str(value if value not in (None, "") else "—"))
+
+    def wrapped(value, width, size=8.0):
+        return _wrap_to_width(str(value if value not in (None, "") else "—").replace("\n", " "),
+                              font, size, max(1, width - 7 * MM))
+
+    def footer():
+        c.setStrokeColor(colors.HexColor("#AAB8B1"))
+        c.setLineWidth(0.4)
+        c.line(margin, 9 * MM, page_w - margin, 9 * MM)
+        c.setFillColor(colors.HexColor("#52645B"))
         c.setFont(font, 8)
-        c.drawRightString(page_w-margin, page_h-18*MM, _arabic_visual(school))
-        c.drawString(margin, page_h-18*MM, f"{datetime.now():%Y-%m-%d %H:%M}  |  {page_no}")
-        c.setStrokeColorRGB(0.76, 0.83, 0.79)
-        c.line(margin, page_h-22*MM, page_w-margin, page_h-22*MM)
-        y = page_h-29*MM
-        x = page_w-margin
-        c.setFillColorRGB(0.90, 0.95, 0.92)
-        c.rect(margin, y-5*MM, page_w-2*margin, 8*MM, stroke=0, fill=1)
-        c.setFillColorRGB(0.06, 0.24, 0.19)
-        c.setFont(font, 7.2)
-        for title, width in cols:
-            c.drawRightString(x-2*MM, y-2.1*MM, _arabic_visual(title))
-            x -= width
-        return y-10*MM
-    y = header(1)
-    page_no = 1
-    for idx, row in enumerate(rows):
-        values = [row["record_no"], kind_label(row["kind"]), row["student_name"], row["class_name"],
-                  (row["issued_at"] or row["created_at"])[:16], row.get("supervisor") or "—", status_label(row["status"])]
-        x = page_w-margin
-        if idx % 2 == 0:
-            c.setFillColorRGB(0.97, 0.98, 0.97)
-            c.rect(margin, y-3*MM, page_w-2*margin, 7*MM, stroke=0, fill=1)
-        c.setFillColorRGB(0.12, 0.19, 0.16)
-        c.setFont(font, 6.5)
-        for value, (_title, width) in zip(values, cols):
-            text = str(value or "—").replace("\n", " ")
-            while len(text) > 46 and _text_width(text, font, 6.5) > width-4*MM:
-                text = text[:-2]
-            c.drawRightString(x-2*MM, y, _arabic_visual(text))
-            x -= width
-        y -= 7*MM
-        if y < 15*MM:
-            c.setFont(font, 7)
-            c.drawRightString(page_w-margin, 8*MM, _arabic_visual(f"عدد السجلات في التقرير: {len(rows)}"))
+        c.drawString(margin, 5 * MM, visual(f"صفحة {page_no}"))
+        c.drawRightString(page_w - margin, 5 * MM, visual(f"تاريخ الطباعة: {generated}"))
+
+    def table_header():
+        nonlocal y
+        h = 9 * MM
+        c.setFillColor(colors.HexColor("#E4EEE8"))
+        c.roundRect(table_right - table_w, y - h + 1, table_w, h, 1.6 * MM, stroke=0, fill=1)
+        c.setFillColor(colors.HexColor("#103E34"))
+        c.setFont(font, 8.2)
+        x_right = table_right
+        for width, title in columns:
+            c.drawRightString(x_right - 3 * MM, y - 5.9 * MM, visual(title))
+            x_right -= width
+        y -= h
+
+    def page_header():
+        nonlocal y, page_no
+        page_no += 1
+        c.setFillColor(colors.HexColor("#52645B"))
+        c.setFont(font, 8.4)
+        c.drawCentredString(page_w / 2, page_h - 9 * MM, visual(MINISTRY_NAME))
+        c.setFillColor(colors.HexColor("#103E34"))
+        c.setFont(font, 12)
+        c.drawCentredString(page_w / 2, page_h - 16 * MM, visual(school))
+        c.setFont(font, 10)
+        c.drawCentredString(page_w / 2, page_h - 22 * MM, visual("كشف سجل العمليات"))
+        c.setFillColor(colors.HexColor("#52645B"))
+        c.setFont(font, 8)
+        c.drawRightString(page_w - margin, page_h - 28 * MM, visual(f"عدد السجلات: {len(rows)} — {subtitle}"))
+        c.drawString(margin, page_h - 28 * MM, generated)
+        c.setStrokeColor(colors.HexColor("#7E968B"))
+        c.setLineWidth(0.55)
+        c.line(margin, page_h - 31 * MM, page_w - margin, page_h - 31 * MM)
+        y = page_h - 35 * MM
+        table_header()
+
+    page_header()
+    for index, row in enumerate(rows, 1):
+        values = [index, row["record_no"], kind_label(row["kind"]), row["student_name"], row["class_name"],
+                  (row["issued_at"] or row["created_at"]), row.get("supervisor") or "—", status_label(row["status"])]
+        cells = [wrapped(value, width, 8.0) for (width, _), value in zip(columns, values)]
+        max_lines = max((len(lines) for lines in cells), default=1)
+        row_h = max(10 * MM, max_lines * 10.5 + 7)
+        if y - row_h < 14 * MM:
+            footer()
             c.showPage()
-            page_no += 1
-            y = header(page_no)
-    c.setFont(font, 7)
-    c.drawRightString(page_w-margin, 8*MM, _arabic_visual(f"عدد السجلات في التقرير: {len(rows)}"))
+            page_header()
+        if index % 2 == 0:
+            c.setFillColor(colors.HexColor("#F4F8F5"))
+            c.rect(table_right - table_w, y - row_h, table_w, row_h, stroke=0, fill=1)
+        c.setFillColor(colors.HexColor("#172B24"))
+        c.setFont(font, 8.0)
+        x_right = table_right
+        for (width, _title), lines in zip(columns, cells):
+            baseline = y - 5.0 * MM
+            for line in lines:
+                c.drawRightString(x_right - 3 * MM, baseline, visual(line))
+                baseline -= 10.5
+            x_right -= width
+        c.setStrokeColor(colors.HexColor("#D1DED6"))
+        c.setLineWidth(0.3)
+        c.line(table_right - table_w, y - row_h, table_right, y - row_h)
+        y -= row_h
+    if not rows:
+        c.setFillColor(colors.HexColor("#43594F"))
+        c.setFont(font, 10)
+        c.drawCentredString(page_w / 2, y - 18 * MM, visual("لا توجد سجلات مطابقة للفلاتر المحددة."))
+    footer()
     c.save()
     audit(user["id"], "إنشاء تقرير PDF مفلتر", "report", out.name, f"{len(rows)} سجلًا")
     return out
+
+
+def create_open_exits_report_pdf(dest_path, user_id) -> Path:
+    """Create an A4 landscape register of exceptional exits awaiting return."""
+    actor = require_user(user_id)
+    from reportlab.pdfgen import canvas
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib import colors
+
+    with db_connect() as conn:
+        rows = conn.execute(
+            "SELECT r.*,u.display_name AS supervisor FROM records r "
+            "LEFT JOIN users u ON u.id=r.user_id "
+            "WHERE r.kind='exit_permit' AND r.status='valid' "
+            "ORDER BY COALESCE(NULLIF(r.issued_at,''),r.created_at),r.id"
+        ).fetchall()
+    out = Path(dest_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    page_w, page_h = landscape(A4)
+    margin = 9 * MM
+    font = _font_setup()
+    c = canvas.Canvas(str(out), pagesize=(page_w, page_h), pageCompression=1)
+    c.setTitle("SchoolPass — كشف حالات الخروج المفتوحة")
+    c.setAuthor(APP_NAME)
+    columns = [
+        (10 * MM, "م"), (34 * MM, "رقم الرخصة"), (48 * MM, "التلميذ"),
+        (34 * MM, "القسم"), (36 * MM, "وقت الخروج"), (45 * MM, "ولي الأمر"),
+        (27 * MM, "القرابة"), (40 * MM, "المشرف"),
+    ]
+    table_w = sum(width for width, _ in columns)
+    usable_w = page_w - 2 * margin
+    table_right = page_w - margin - (usable_w - table_w) / 2
+    page_no, y = 0, 0.0
+    generated = datetime.now().strftime("%Y-%m-%d %H:%M")
+
+    def visual(value):
+        return _arabic_visual(str(value if value not in (None, "") else "—"))
+
+    def wrap(value, width, size=8.0):
+        return _wrap_to_width(str(value if value not in (None, "") else "—").replace("\n", " "),
+                              font, size, width - 7 * MM)
+
+    def footer():
+        c.setStrokeColor(colors.HexColor("#AAB8B1"))
+        c.setLineWidth(0.4)
+        c.line(margin, 9 * MM, page_w - margin, 9 * MM)
+        c.setFillColor(colors.HexColor("#52645B"))
+        c.setFont(font, 8)
+        c.drawString(margin, 5 * MM, visual(f"صفحة {page_no}"))
+        c.drawRightString(page_w - margin, 5 * MM, visual(f"تاريخ إعداد الكشف: {generated}"))
+
+    def header():
+        nonlocal y, page_no
+        page_no += 1
+        c.setFillColor(colors.HexColor("#52645B"))
+        c.setFont(font, 8.4)
+        c.drawCentredString(page_w / 2, page_h - 9 * MM, visual(MINISTRY_NAME))
+        c.setFillColor(colors.HexColor("#103E34"))
+        c.setFont(font, 12)
+        c.drawCentredString(page_w / 2, page_h - 16 * MM, visual(setting("school_name", SCHOOL_NAME)))
+        c.setFont(font, 10.5)
+        c.drawCentredString(page_w / 2, page_h - 22 * MM, visual("كشف التلاميذ الذين لم تُسجل عودتهم بعد"))
+        c.setFillColor(colors.HexColor("#52645B"))
+        c.setFont(font, 8)
+        c.drawRightString(page_w - margin, page_h - 28 * MM, visual(f"عدد الحالات المفتوحة: {len(rows)}"))
+        c.drawString(margin, page_h - 28 * MM, generated)
+        c.setStrokeColor(colors.HexColor("#7E968B"))
+        c.setLineWidth(0.55)
+        c.line(margin, page_h - 31 * MM, page_w - margin, page_h - 31 * MM)
+        y = page_h - 35 * MM
+        h = 9 * MM
+        c.setFillColor(colors.HexColor("#E4EEE8"))
+        c.roundRect(table_right - table_w, y - h + 1, table_w, h, 1.6 * MM, stroke=0, fill=1)
+        c.setFillColor(colors.HexColor("#103E34"))
+        c.setFont(font, 8.2)
+        x_right = table_right
+        for width, title in columns:
+            c.drawRightString(x_right - 3 * MM, y - 5.9 * MM, visual(title))
+            x_right -= width
+        y -= h
+
+    header()
+    for index, row in enumerate(rows, 1):
+        details = json.loads(row["details_json"] or "{}")
+        issued = str(row["issued_at"] or row["created_at"] or "")
+        values = [index, row["record_no"], row["student_name"], row["class_name"], issued,
+                  details.get("guardian_name", "—"), details.get("relationship", "—"),
+                  row["supervisor"] or "—"]
+        cells = [wrap(value, width) for (width, _), value in zip(columns, values)]
+        line_count = max((len(lines) for lines in cells), default=1)
+        row_h = max(10 * MM, line_count * 10.5 + 7)
+        if y - row_h < 14 * MM:
+            footer()
+            c.showPage()
+            header()
+        if index % 2 == 0:
+            c.setFillColor(colors.HexColor("#F4F8F5"))
+            c.rect(table_right - table_w, y - row_h, table_w, row_h, stroke=0, fill=1)
+        c.setFillColor(colors.HexColor("#172B24"))
+        c.setFont(font, 8.0)
+        x_right = table_right
+        for (width, _title), lines in zip(columns, cells):
+            baseline = y - 5.0 * MM
+            for line in lines:
+                c.drawRightString(x_right - 3 * MM, baseline, visual(line))
+                baseline -= 10.5
+            x_right -= width
+        c.setStrokeColor(colors.HexColor("#D1DED6"))
+        c.setLineWidth(0.3)
+        c.line(table_right - table_w, y - row_h, table_right, y - row_h)
+        y -= row_h
+    if not rows:
+        c.setFillColor(colors.HexColor("#43594F"))
+        c.setFont(font, 10)
+        c.drawCentredString(page_w / 2, y - 18 * MM, visual("لا توجد حاليًا أي حالات خروج مفتوحة."))
+    footer()
+    c.save()
+    audit(actor["id"], "إنشاء كشف حالات الخروج المفتوحة PDF", "report", out.name,
+          f"عدد الحالات: {len(rows)}")
+    return out
+
 
 def set_school_name_as(actor, name: str) -> None:
     admin = require_admin(actor)
@@ -2781,13 +3047,7 @@ def automatic_backup_if_due(user_id, keep_days: int = 30) -> Path | None:
 
 
 def create_daily_report_pdf(dest_path, report_date: date | str, user_id) -> Path:
-    """Create an A4-landscape daily handover report listing every permit issued that day.
-
-    Entry permits (late/absence return) and exceptional exits are listed once each.
-    Exit-return slips are listed as their own issued entry permits as well as reflected
-    in the original exit row's return status/time. Cancelled records remain visible.
-    """
-    # The report contains complete guardian identity numbers; restrict it to the system administrator.
+    """Create a readable branded A4 daily report while retaining administrator-only guardian identity data."""
     actor = require_admin(user_id)
     if isinstance(report_date, str):
         try:
@@ -2804,13 +3064,11 @@ def create_daily_report_pdf(dest_path, report_date: date | str, user_id) -> Path
     day = report_date.strftime("%Y-%m-%d")
     issue = "COALESCE(NULLIF(r.issued_at,''),r.created_at)"
     with db_connect() as conn:
-        rows = conn.execute(f"""SELECT r.*,u.display_name AS supervisor,ru.display_name AS returned_by_name,
-            cu.display_name AS cancelled_by_name,s.last_name AS student_last_name,s.first_name AS student_first_name,
+        rows = conn.execute(f"""SELECT r.*,u.display_name AS supervisor,
+            s.last_name AS student_last_name,s.first_name AS student_first_name,
             pr.details_json AS parent_details_json
             FROM records r
             LEFT JOIN users u ON u.id=r.user_id
-            LEFT JOIN users ru ON ru.id=r.returned_by
-            LEFT JOIN users cu ON cu.id=r.cancelled_by
             LEFT JOIN students s ON s.student_key=r.student_key
             LEFT JOIN records pr ON pr.id=r.related_record_id
             WHERE substr({issue},1,10)=? AND r.kind IN ('late','absence_return','special_entry','exit_permit','exit_return')
@@ -2819,6 +3077,7 @@ def create_daily_report_pdf(dest_path, report_date: date | str, user_id) -> Path
     out.parent.mkdir(parents=True, exist_ok=True)
     page_w, page_h = landscape(A4)
     margin = 9 * mm
+    usable_w = page_w - 2 * margin
     font = _font_setup()
     c = canvas.Canvas(str(out), pagesize=(page_w, page_h), pageCompression=1)
     c.setTitle(f"SchoolPass — التقرير اليومي {day}")
@@ -2828,84 +3087,92 @@ def create_daily_report_pdf(dest_path, report_date: date | str, user_id) -> Path
     counts = Counter(r["kind"] for r in active_rows)
     distinct_students = len({r["student_key"] for r in active_rows})
     cancelled_count = len(rows) - len(active_rows)
-    # Wide but compact A4 landscape register: one permit per row. Full guardian ID
-    # is decrypted only for this administrator-only report and never written to logs.
+
+    # Compact but readable A4 layout: guardian name, relationship and full ID
+    # remain grouped in one column, and every permit receives a sequence number.
     columns = [
-        (25, "م", "seq"), (72, "اللقب", "last_name"), (72, "الاسم", "first_name"),
-        (59, "القسم", "class"), (65, "بداية الغياب", "absence_start"),
-        (91, "التبرير / السبب", "reason"), (72, "اسم الولي", "guardian"),
-        (46, "القرابة", "relationship"), (80, "رقم هوية الولي", "national_id"),
-        (46, "الوقت", "time"), (53, "نوع الرخصة", "kind"), (48, "الحالة", "state"),
+        (24, "م"), (61, "رقم الرخصة"), (95, "التلميذ"), (52, "القسم"),
+        (69, "نوع الرخصة"), (66, "التاريخ والوقت"), (115, "السبب / التبرير"),
+        (110, "بيانات ولي الأمر"), (68, "المشرف"), (62, "الحالة"),
     ]
-    table_w = sum(w for w, _, _ in columns)
-    usable_w = page_w - 2 * margin
+    table_w = sum(width for width, _ in columns)
     if table_w > usable_w:
         raise RuntimeError("تعذر ضبط أعمدة التقرير اليومي ضمن عرض ورقة A4.")
     table_right = page_w - margin - (usable_w - table_w) / 2
-    page_no = 0
-    y = 0.0
+    page_no, y = 0, 0.0
 
     def visual(value):
         return _arabic_visual(str(value if value not in (None, "") else "—"))
 
-    def wrapped(value, width, size=6.8):
-        lines = _wrap_to_width(str(value if value not in (None, "") else "—"), font, size, width - 7)
-        # Preserve the complete value; long reasons and identifiers expand the row
-        # and continue onto another page rather than being silently truncated.
-        return lines
+    def parse_details(value):
+        try:
+            parsed = json.loads(value or "{}")
+            return parsed if isinstance(parsed, dict) else {}
+        except (TypeError, ValueError):
+            return {}
+
+    def wrapped(value, width, size=7.2):
+        return _wrap_to_width(str(value if value not in (None, "") else "—").replace("\n", " "),
+                              font, size, max(1, width - 8))
 
     def footer():
         c.setStrokeColor(colors.HexColor("#AAB8B1"))
-        c.setLineWidth(0.35)
+        c.setLineWidth(0.4)
         c.line(margin, 8 * mm, page_w - margin, 8 * mm)
-        c.setFillColor(colors.HexColor("#53645C"))
-        c.setFont(font, 6.8)
+        c.setFillColor(colors.HexColor("#52645B"))
+        c.setFont(font, 8)
         c.drawString(margin, 4.5 * mm, visual(f"صفحة {page_no}"))
         c.drawRightString(page_w - margin, 4.5 * mm, visual(f"وقت إنشاء التقرير: {generated_at}"))
 
     def table_header():
         nonlocal y
-        h = 8 * mm
-        c.setFillColor(colors.HexColor("#E7F0EB"))
-        c.roundRect(table_right - table_w, y - h + 1, table_w, h, 2, stroke=0, fill=1)
+        h = 9 * mm
+        c.setFillColor(colors.HexColor("#E4EEE8"))
+        c.roundRect(table_right - table_w, y - h + 1, table_w, h, 1.6 * mm, stroke=0, fill=1)
         c.setFillColor(colors.HexColor("#103E34"))
-        c.setFont(font, 7.0)
+        c.setFont(font, 8.1)
         x_right = table_right
-        for width, title, _key in columns:
-            c.drawRightString(x_right - 4, y - 5.1 * mm, visual(title))
+        for width, title in columns:
+            c.drawRightString(x_right - 4, y - 5.8 * mm, visual(title))
             x_right -= width
         y -= h
 
     def page_header(first=False):
         nonlocal y, page_no
         page_no += 1
+        c.setFillColor(colors.HexColor("#52645B"))
+        c.setFont(font, 8.4)
+        c.drawCentredString(page_w / 2, page_h - 8 * mm, visual(MINISTRY_NAME))
         c.setFillColor(colors.HexColor("#103E34"))
-        c.setFont(font, 14)
-        c.drawRightString(page_w - margin, page_h - 13 * mm, visual(setting("school_name", SCHOOL_NAME)))
-        c.setFont(font, 12)
-        c.drawRightString(page_w - margin, page_h - 20 * mm, visual(f"التقرير اليومي لرخص الدخول والخروج — {report_date.strftime('%d/%m/%Y')}"))
+        c.setFont(font, 13)
+        c.drawCentredString(page_w / 2, page_h - 15 * mm, visual(setting("school_name", SCHOOL_NAME)))
+        c.setFont(font, 10.5)
+        c.drawCentredString(page_w / 2, page_h - 21 * mm,
+                            visual(f"التقرير اليومي لرخص الدخول والخروج — {report_date.strftime('%d/%m/%Y')}"))
         c.setStrokeColor(colors.HexColor("#789087"))
         c.setLineWidth(0.6)
-        c.line(margin, page_h - 24 * mm, page_w - margin, page_h - 24 * mm)
-        y = page_h - 31 * mm
+        c.line(margin, page_h - 25 * mm, page_w - margin, page_h - 25 * mm)
+        y = page_h - 32 * mm
         if first:
-            summary = (f"إجمالي السجلات: {len(rows)}  |  غير الملغاة: {len(active_rows)}  |  "
-                       f"عدد التلاميذ أصحاب الرخص غير الملغاة: {distinct_students}  |  "
-                       f"تأخر: {counts.get('late', 0)}  |  عودة بعد الغياب: {counts.get('absence_return', 0)}  |  دخول خاص: {counts.get('special_entry', 0)}  |  "
-                       f"خروج استثنائي: {counts.get('exit_permit', 0)}  |  إثبات عودة: {counts.get('exit_return', 0)}  |  ملغاة: {cancelled_count}")
-            summary_lines = _wrap_to_width(summary, font, 7.0, usable_w - 12)
-            summary_h = max(10 * mm, len(summary_lines) * 9 + 14)
+            summary = (
+                f"إجمالي السجلات: {len(rows)}  |  غير الملغاة: {len(active_rows)}  |  "
+                f"عدد التلاميذ: {distinct_students}  |  تأخر: {counts.get('late', 0)}  |  "
+                f"عودة بعد الغياب: {counts.get('absence_return', 0)}  |  دخول خاص: {counts.get('special_entry', 0)}  |  "
+                f"خروج استثنائي: {counts.get('exit_permit', 0)}  |  إثبات عودة: {counts.get('exit_return', 0)}  |  ملغاة: {cancelled_count}"
+            )
+            summary_lines = _wrap_to_width(summary, font, 7.5, usable_w - 12)
+            summary_h = max(10 * mm, len(summary_lines) * 9.2 + 14)
             c.setFillColor(colors.HexColor("#F2F6F3"))
             c.roundRect(margin, y - summary_h, usable_w, summary_h - 2, 2 * mm, stroke=0, fill=1)
             c.setFillColor(colors.HexColor("#243C32"))
-            c.setFont(font, 7.0)
+            c.setFont(font, 7.5)
             baseline = y - 7 * mm
             for line in summary_lines:
                 c.drawRightString(page_w - margin - 4, baseline, visual(line))
-                baseline -= 9
-            y -= summary_h + 5 * mm
+                baseline -= 9.2
+            y -= summary_h + 4 * mm
         else:
-            c.setFont(font, 7)
+            c.setFont(font, 8)
             c.drawRightString(page_w - margin, y, visual("استكمال التقرير اليومي"))
             y -= 5 * mm
         table_header()
@@ -2914,15 +3181,14 @@ def create_daily_report_pdf(dest_path, report_date: date | str, user_id) -> Path
     for index, row in enumerate(rows, 1):
         issued = str(row["issued_at"] or row["created_at"] or "")
         try:
-            time_text = datetime.strptime(issued[:19], "%Y-%m-%d %H:%M:%S").strftime("%H:%M")
+            time_text = datetime.strptime(issued[:19], "%Y-%m-%d %H:%M:%S").strftime("%Y-%m-%d %H:%M")
         except ValueError:
-            time_text = issued[11:16] if len(issued) >= 16 else "—"
+            time_text = issued[:16] if len(issued) >= 16 else issued
         if row["status"] == "cancelled":
             state = "ملغاة"
+            reason_text = row["reason"] or "—"
             if row["cancelled_reason"]:
-                reason_text = f"{row['reason'] or '—'} — سبب الإلغاء: {row['cancelled_reason']}"
-            else:
-                reason_text = row["reason"] or "—"
+                reason_text += f" — سبب الإلغاء: {row['cancelled_reason']}"
         elif row["kind"] == "exit_permit" and row["status"] == "returned":
             returned = str(row["returned_at"] or "")
             state = f"تمت العودة {returned[11:16]}" if len(returned) >= 16 else "تمت العودة"
@@ -2936,9 +3202,10 @@ def create_daily_report_pdf(dest_path, report_date: date | str, user_id) -> Path
         else:
             state = "سارية"
             reason_text = row["reason"] or "—"
-        details = json.loads(row["details_json"] or "{}")
+
+        details = parse_details(row["details_json"])
         if row["kind"] == "exit_return" and row["parent_details_json"]:
-            parent_details = json.loads(row["parent_details_json"] or "{}")
+            parent_details = parse_details(row["parent_details_json"])
             for key in ("guardian_name", "relationship", "national_id_enc"):
                 if not details.get(key):
                     details[key] = parent_details.get(key)
@@ -2952,8 +3219,6 @@ def create_daily_report_pdf(dest_path, report_date: date | str, user_id) -> Path
             }.get(proof_method, "طريقة التبرير غير محددة")
             note = str(row["reason"] or "").strip()
             reason_text = f"{proof_label} — {note}" if note else proof_label
-            if row["status"] == "cancelled" and row["cancelled_reason"]:
-                reason_text += f" — سبب الإلغاء: {row['cancelled_reason']}"
         if row["kind"] == "special_entry":
             reason_parts = [str(details.get("entry_reason_label") or row["reason"] or "دخول خاص")]
             if details.get("expelling_teacher"):
@@ -2963,55 +3228,61 @@ def create_daily_report_pdf(dest_path, report_date: date | str, user_id) -> Path
             if details.get("note"):
                 reason_parts.append(f"ملاحظة: {details['note']}")
             reason_text = " — ".join(reason_parts)
-            if row["status"] == "cancelled" and row["cancelled_reason"]:
-                reason_text += f" — سبب الإلغاء: {row['cancelled_reason']}"
         absence_start = details.get("absence_start", "—") if row["kind"] == "absence_return" else "—"
-        guardian_name = details.get("guardian_name", "—")
-        relationship = details.get("relationship", "—")
-        full_national_id = "—"
+        if absence_start not in ("", "—", None):
+            reason_text = f"بداية الغياب: {absence_start} — {reason_text}"
+
+        guardian_name = str(details.get("guardian_name") or "").strip()
+        relationship = str(details.get("relationship") or "").strip()
+        national_id = ""
         if details.get("national_id_enc"):
-            # require_admin above is deliberate: this is the only report that prints the full ID.
-            full_national_id = reveal_sensitive_text(details["national_id_enc"])
-        last_name = row["student_last_name"] or row["student_name"]
-        first_name = row["student_first_name"] or "—"
-        values = [str(index), last_name, first_name, row["class_name"], absence_start,
-                  reason_text, guardian_name, relationship, full_national_id, time_text,
-                  kind_label(row["kind"]), state]
-        cells = [wrapped(v, width, 5.8) for (width, _title, _key), v in zip(columns, values)]
-        max_lines = max(len(lines) for lines in cells)
-        row_h = max(7 * mm, max_lines * 7.2 + 4)
+            national_id = reveal_sensitive_text(details["national_id_enc"])
+        guardian_parts = [part for part in (guardian_name, relationship, national_id) if part]
+        guardian_data = " — ".join(guardian_parts) if guardian_parts else "—"
+        student_name = " ".join(part for part in (
+            str(row["student_last_name"] or "").strip(),
+            str(row["student_first_name"] or "").strip()
+        ) if part) or row["student_name"]
+
+        values = [
+            index, row["record_no"], student_name, row["class_name"],
+            kind_label(row["kind"]), time_text, reason_text, guardian_data,
+            row["supervisor"] or "—", state
+        ]
+        cells = [wrapped(value, width, 7.2) for (width, _title), value in zip(columns, values)]
+        max_lines = max((len(lines) for lines in cells), default=1)
+        row_h = max(9 * mm, max_lines * 9.2 + 6)
         if y - row_h < 18 * mm:
             footer()
             c.showPage()
             page_header(first=False)
-            row_h = max(7 * mm, max_lines * 7.2 + 4)
+            row_h = max(9 * mm, max_lines * 9.2 + 6)
         if index % 2 == 0:
-            c.setFillColor(colors.HexColor("#F7FAF8"))
+            c.setFillColor(colors.HexColor("#F4F8F5"))
             c.rect(table_right - table_w, y - row_h, table_w, row_h, stroke=0, fill=1)
-        if row["status"] == "cancelled":
-            c.setFillColor(colors.HexColor("#8F2727"))
-        else:
-            c.setFillColor(colors.HexColor("#1E2B25"))
-        c.setFont(font, 5.8)
+        c.setFillColor(colors.HexColor("#8F2727") if row["status"] == "cancelled"
+                       else colors.HexColor("#1E2B25"))
+        c.setFont(font, 7.2)
         x_right = table_right
-        for (width, _title, _key), lines in zip(columns, cells):
-            baseline = y - 4.7 * mm
+        for (width, _title), lines in zip(columns, cells):
+            baseline = y - 5.0 * mm
             for line in lines:
                 c.drawRightString(x_right - 4, baseline, visual(line))
-                baseline -= 7.2
+                baseline -= 9.2
             x_right -= width
         c.setStrokeColor(colors.HexColor("#D8E2DC"))
         c.setLineWidth(0.25)
         c.line(table_right - table_w, y - row_h, table_right, y - row_h)
         y -= row_h
 
-    if y < 31 * mm:
+    if y < 37 * mm:
         footer()
         c.showPage()
         page_header(first=False)
     c.setFillColor(colors.HexColor("#263D33"))
     c.setFont(font, 8)
-    c.drawRightString(page_w - margin, y - 6 * mm, visual(f"أُعدّ التقرير بواسطة: {actor['display_name']} — اعتمادًا على سجلات الرخص المسجلة في النظام."))
+    c.drawRightString(page_w - margin, y - 6 * mm,
+                      visual(f"أُعدّ التقرير بواسطة: {actor['display_name']} — اعتمادًا على سجلات الرخص المسجلة في النظام."))
     c.setFont(font, 8)
     c.drawRightString(page_w - margin - 12 * mm, y - 17 * mm, visual("إمضاء المشرف: ................................"))
     c.drawString(margin + 12 * mm, y - 17 * mm, visual("مصادقة المدير: ................................"))
@@ -3020,6 +3291,7 @@ def create_daily_report_pdf(dest_path, report_date: date | str, user_id) -> Path
     audit(actor["id"], "إنشاء التقرير اليومي PDF ببيانات ولي الأمر الكاملة", "report", day,
           f"عدد الرخص: {len(rows)}؛ التلاميذ: {distinct_students}؛ الملغاة: {cancelled_count}")
     return out
+
 
 def create_monthly_report_pdf(dest_path, year: int, month: int, user_id) -> Path:
     """Create a readable A4-landscape monthly report with measured RTL cell wrapping."""
@@ -3086,18 +3358,21 @@ def create_monthly_report_pdf(dest_path, year: int, month: int, user_id) -> Path
         c.setLineWidth(0.35)
         c.line(margin, 9 * mm, page_w - margin, 9 * mm)
         c.setFillColor(colors.HexColor("#45515C"))
-        c.setFont(font, 7)
+        c.setFont(font, 8)
         c.drawString(margin, 5 * mm, visual(f"صفحة {page_no}"))
         c.drawRightString(page_w - margin, 5 * mm, visual(f"تاريخ إنشاء التقرير: {generated_at}"))
 
     def page_header(first: bool):
         nonlocal y, page_no
         page_no += 1
-        c.setFillColor(colors.black)
+        c.setFillColor(colors.HexColor("#52645B"))
+        c.setFont(font, 8.5)
+        c.drawCentredString(page_w / 2, page_h - 9 * mm, visual(MINISTRY_NAME))
+        c.setFillColor(colors.HexColor("#103E34"))
         c.setFont(font, 14)
-        c.drawRightString(page_w - margin, page_h - 16 * mm, visual(setting("school_name", SCHOOL_NAME)))
+        c.drawCentredString(page_w / 2, page_h - 17 * mm, visual(setting("school_name", SCHOOL_NAME)))
         c.setFont(font, 11)
-        c.drawRightString(page_w - margin, page_h - 23 * mm, visual(f"التقرير الشهري للعمليات — {year:04d}-{month:02d}"))
+        c.drawCentredString(page_w / 2, page_h - 23 * mm, visual(f"التقرير الشهري للعمليات — {year:04d}-{month:02d}"))
         c.setStrokeColor(colors.HexColor("#566573"))
         c.setLineWidth(0.55)
         c.line(margin, page_h - 27 * mm, page_w - margin, page_h - 27 * mm)
@@ -3111,24 +3386,24 @@ def create_monthly_report_pdf(dest_path, year: int, month: int, user_id) -> Path
                 "حسب القسم (التأخر والدخول بعد الغياب): " + ("؛ ".join(f"{k[0]} / {k[1]}: {v}" for k, v in by_class.items()) or "لا توجد عمليات"),
                 "حسب المشرف (التأخر والدخول بعد الغياب): " + ("؛ ".join(f"{k[0]} / {k[1]}: {v}" for k, v in by_supervisor.items()) or "لا توجد عمليات"),
             ]
-            c.setFont(font, 7)
+            c.setFont(font, 8)
             for summary in summaries:
-                for line in wrapped(summary, usable_w, 7):
+                for line in wrapped(summary, usable_w, 8):
                     c.drawRightString(page_w - margin, y, visual(line))
-                    y -= 4.4 * mm
+                    y -= 4.8 * mm
             y -= 1.5 * mm
         draw_table_header()
 
     def draw_table_header():
         nonlocal y
-        h = 8 * mm
+        h = 9 * mm
         c.setFillColor(colors.HexColor("#E8EEF3"))
         c.rect(table_right - table_w, y - h + 1.5, table_w, h, stroke=0, fill=1)
         c.setFillColor(colors.HexColor("#172B3A"))
-        c.setFont(font, 7.2)
+        c.setFont(font, 8.2)
         x_right = table_right
         for width, title, _key in columns:
-            c.drawRightString(x_right - 4, y - 5.1 * mm, visual(title))
+            c.drawRightString(x_right - 4, y - 5.8 * mm, visual(title))
             x_right -= width
         c.setStrokeColor(colors.HexColor("#778899"))
         c.setLineWidth(0.5)
@@ -3136,7 +3411,7 @@ def create_monthly_report_pdf(dest_path, year: int, month: int, user_id) -> Path
         y -= h
 
     page_header(first=True)
-    c.setFont(font, 6.8)
+    c.setFont(font, 7.8)
     for idx, r in enumerate(rows):
         vals = [
             r["record_no"],
@@ -3150,27 +3425,27 @@ def create_monthly_report_pdf(dest_path, year: int, month: int, user_id) -> Path
         cells: list[list[str]] = []
         max_lines = 1
         for width, _title, _key in columns:
-            lines = wrapped(str(vals[len(cells)]), width - 8, 6.8)
+            lines = wrapped(str(vals[len(cells)]), width - 8, 7.8)
             cells.append(lines)
             max_lines = max(max_lines, len(lines))
         # Extremely long values are split across page fragments instead of being
         # drawn below the footer. Each fragment repeats the table header after a page break.
         line_offset = 0
         while line_offset < max_lines:
-            available_lines = int((y - 15 * mm - 5) // 8.2)
+            available_lines = int((y - 15 * mm - 5) // 9.6)
             if available_lines < 1:
                 footer()
                 c.showPage()
                 page_header(first=False)
-                c.setFont(font, 6.8)
-                available_lines = int((y - 15 * mm - 5) // 8.2)
+                c.setFont(font, 7.8)
+                available_lines = int((y - 15 * mm - 5) // 9.6)
             chunk_lines = min(max_lines - line_offset, max(1, available_lines))
-            row_h = max(8 * mm, chunk_lines * 8.2 + 5)
+            row_h = max(9 * mm, chunk_lines * 9.6 + 6)
             if row_h > y - 15 * mm:
                 footer()
                 c.showPage()
                 page_header(first=False)
-                c.setFont(font, 6.8)
+                c.setFont(font, 7.8)
                 continue
             if idx % 2 == 1:
                 c.setFillColor(colors.HexColor("#F7F9FB"))
@@ -3178,11 +3453,11 @@ def create_monthly_report_pdf(dest_path, year: int, month: int, user_id) -> Path
             c.setFillColor(colors.black)
             x_right = table_right
             for (width, _title, _key), cell_lines in zip(columns, cells):
-                baseline = y - 4.8 * mm
+                baseline = y - 5.2 * mm
                 fragment = cell_lines[line_offset:line_offset + chunk_lines]
                 for line in fragment:
                     c.drawRightString(x_right - 4, baseline, visual(line))
-                    baseline -= 8.2
+                    baseline -= 9.6
                 x_right -= width
             c.setStrokeColor(colors.HexColor("#D4DCE3"))
             c.setLineWidth(0.25)
@@ -3193,7 +3468,7 @@ def create_monthly_report_pdf(dest_path, year: int, month: int, user_id) -> Path
                 footer()
                 c.showPage()
                 page_header(first=False)
-                c.setFont(font, 6.8)
+                c.setFont(font, 7.8)
 
     footer()
     c.save()
