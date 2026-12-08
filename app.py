@@ -1815,12 +1815,18 @@ class SchoolPassApp:
         # These are shortcuts only: every tile calls the existing, permission-checked workflow.
         launcher = ttk.Frame(content)
         launcher.pack(fill=X, padx=18, pady=(2, 10))
-        self.launcher_frame = launcher
         launcher_head = ttk.Frame(launcher)
         launcher_head.pack(fill=X, pady=(0, 6))
         ttk.Label(launcher_head, text='الوصول السريع', style='Section.TLabel').pack(side=RIGHT)
         ttk.Label(launcher_head, text='اختر المهمة مباشرة دون التنقل بين القوائم',
                   style='Hint.TLabel').pack(side=LEFT)
+
+        # Keep the grid-managed tiles in their own child frame. The launcher
+        # header above uses pack(), and Tkinter forbids mixing pack/grid in
+        # the same parent container.
+        tile_grid = ttk.Frame(launcher)
+        tile_grid.pack(fill=X, expand=True)
+        self.launcher_frame = tile_grid
 
         dark_mode = core.setting('theme', 'light') == 'dark'
         tile_specs = [
@@ -1853,11 +1859,11 @@ class SchoolPassApp:
             tile_bg = '#263A34' if dark_mode else light_bg
             tile_border = '#547567' if dark_mode else light_border
             tile_ink = '#F0F5F2' if dark_mode else light_ink
-            tile = Canvas(launcher, height=112, highlightthickness=0, bd=0,
+            tile = Canvas(tile_grid, height=132, highlightthickness=0, bd=0,
                           background=_window_background(), cursor='hand2', takefocus=True)
             tile.grid(sticky='nsew', padx=4, pady=4)
-            shape = tile.create_polygon(14, 2, 260, 2, 270, 12, 270, 100, 260, 110,
-                                        14, 110, 4, 100, 4, 12, smooth=True,
+            shape = tile.create_polygon(14, 2, 260, 2, 270, 12, 270, 120, 260, 130,
+                                        14, 130, 4, 120, 4, 12, smooth=True,
                                         splinesteps=20, fill=tile_bg, outline=tile_border, width=2)
             icon = tile.create_oval(0, 0, 42, 42, fill=tile_border, outline='')
             icon_text = tile.create_text(21, 21, text=symbol, fill=tile_ink,
@@ -1869,13 +1875,13 @@ class SchoolPassApp:
             tile_state = {'hover': False}
             def resize_tile(event, canvas=tile, ids=(shape, icon, icon_text, title_id, desc_id)):
                 w = max(190, int(event.width))
-                canvas.coords(ids[0], 14, 2, w-14, 2, w-4, 12, w-4, 100, w-14, 110,
-                              14, 110, 4, 100, 4, 12)
+                canvas.coords(ids[0], 14, 2, w-14, 2, w-4, 12, w-4, 120, w-14, 130,
+                              14, 130, 4, 120, 4, 12)
                 cx = w // 2
-                canvas.coords(ids[1], cx-21, 10, cx+21, 52)
-                canvas.coords(ids[2], cx, 31)
-                canvas.coords(ids[3], cx, 68)
-                canvas.coords(ids[4], cx, 91)
+                canvas.coords(ids[1], cx-23, 12, cx+23, 58)
+                canvas.coords(ids[2], cx, 35)
+                canvas.coords(ids[3], cx, 78)
+                canvas.coords(ids[4], cx, 105)
             tile.bind('<Configure>', resize_tile)
             def enter_tile(_event=None, canvas=tile, state=tile_state, shape_id=shape, border=tile_border):
                 state['hover'] = True
@@ -1894,8 +1900,6 @@ class SchoolPassApp:
             self.launcher_tiles.append(tile)
 
         # KPI cards remain the live operational summary below the task launcher.
-        cards = ttk.Frame(content)
-        cards.pack(fill=X, padx=18, pady=(2, 8))
         cards = ttk.Frame(content)
         cards.pack(fill=X, padx=18, pady=(2, 8))
         self.card_values = {}
