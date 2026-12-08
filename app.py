@@ -1303,6 +1303,12 @@ def _shell_print_to(path: Path, printer: str) -> None:
     if int(result) <= 32:
         raise OSError(f'رفض Windows أمر الطباعة المباشر (ShellExecute={result}).')
 
+def _launcher_layout_columns(width: int) -> int:
+    """Responsive column count for the large home-screen task tiles."""
+    value = max(1, int(width or 1))
+    return 4 if value >= 1120 else (3 if value >= 820 else (2 if value >= 520 else 1))
+
+
 class SchoolPassApp:
     def __init__(self, root: Tk, user):
         self.root = root
@@ -2060,7 +2066,7 @@ class SchoolPassApp:
             for col in range(3):
                 self.cards_frame.grid_columnconfigure(col, weight=1 if col < columns else 0,
                                                       uniform='kpi' if col < columns else '')
-        launcher_columns = 4 if width >= 1120 else (3 if width >= 820 else (2 if width >= 520 else 1))
+        launcher_columns = _launcher_layout_columns(width)
         if hasattr(self, 'launcher_tiles') and hasattr(self, 'launcher_frame'):
             for col in range(4):
                 self.launcher_frame.grid_columnconfigure(col, weight=1 if col < launcher_columns else 0,
