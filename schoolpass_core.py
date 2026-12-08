@@ -871,7 +871,9 @@ def _teacher_rows_from_matrix(rows: list[list[str]]) -> list[dict]:
             if has_split_name:
                 last_name = clean(cells[last_idx])
                 first_name = clean(cells[first_idx])
-                name = " ".join(part for part in (last_name, first_name) if part)
+                if not last_name or not first_name:
+                    continue
+                name = f"{last_name} {first_name}"
             else:
                 name = clean(cells[full_idx])
             subject = clean(cells[subject_idx])
