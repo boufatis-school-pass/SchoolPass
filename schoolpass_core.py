@@ -3431,15 +3431,15 @@ def create_monthly_report_pdf(dest_path, year: int, month: int, user_id) -> Path
                 footer()
                 c.showPage()
                 page_header(first=False)
-                c.setFont(font, 6.8)
-                available_lines = int((y - 15 * mm - 5) // 8.2)
+                c.setFont(font, 7.8)
+                available_lines = int((y - 15 * mm - 5) // 9.6)
             chunk_lines = min(max_lines - line_offset, max(1, available_lines))
-            row_h = max(8 * mm, chunk_lines * 9.6 + 6)
+            row_h = max(9 * mm, chunk_lines * 9.6 + 6)
             if row_h > y - 15 * mm:
                 footer()
                 c.showPage()
                 page_header(first=False)
-                c.setFont(font, 6.8)
+                c.setFont(font, 7.8)
                 continue
             if idx % 2 == 1:
                 c.setFillColor(colors.HexColor("#F7F9FB"))
@@ -3462,7 +3462,7 @@ def create_monthly_report_pdf(dest_path, year: int, month: int, user_id) -> Path
                 footer()
                 c.showPage()
                 page_header(first=False)
-                c.setFont(font, 6.8)
+                c.setFont(font, 7.8)
 
     footer()
     c.save()
