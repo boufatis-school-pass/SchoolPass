@@ -110,7 +110,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request'
         uses: actions/upload-artifact@v4
         with:
-          name: SchoolPass-Windows-x64
+          name: SchoolPass-4.9.9-Windows-x64
           path: |
             dist/SchoolPass_Setup.exe
             dist/SchoolPass_Setup.exe.sha256
