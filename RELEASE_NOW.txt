@@ -1,0 +1,2 @@
+Official SchoolPass 4.9.9 release authorization marker.
+This file triggers the Windows release workflow once; remove it after publication.
