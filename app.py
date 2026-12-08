@@ -1805,6 +1805,9 @@ class SchoolPassApp:
         self.refresh_button.pack(side=LEFT, padx=2)
         self.update_button = ttk.Button(controls, text='بحث عن تحديثات', command=self.check_for_updates)
         self.update_button.pack(side=LEFT, padx=2)
+        if self.current_user['role'] == 'admin':
+            self.customize_button = ttk.Button(controls, text='تخصيص لوحة القيادة', command=self.customize_dashboard, style='Accent.TButton')
+            self.customize_button.pack(side=LEFT, padx=2)
         self.theme_button = ttk.Button(controls, text=('☀  الوضع النهاري' if core.setting('theme', 'light') == 'dark' else '☾  الوضع الليلي'), command=self.toggle_theme)
         self.theme_button.pack(side=LEFT, padx=2)
         self.user_badge = ttk.Label(toolbar, text=f"{self.current_user['display_name']}  •  {'مدير النظام' if self.current_user['role']=='admin' else 'مشرف'}",
@@ -1928,100 +1931,8 @@ class SchoolPassApp:
                     try: clickable.configure(cursor='hand2')
                     except Exception: pass
 
-        # Chart and alerts share a row to keep the dashboard informative yet compact.
-        overview = ttk.Frame(content)
-        overview.pack(fill=X, padx=22, pady=(1, 8))
-        chart_panel = ttk.Frame(overview, style='Surface.TFrame', padding=(12, 8))
-        self.chart_panel = chart_panel
-        chart_panel.pack(side=LEFT, fill=BOTH, expand=True, padx=(0, 5))
-        chart_head = ttk.Frame(chart_panel, style='Surface.TFrame')
-        chart_head.pack(fill=X)
-        ttk.Label(chart_head, text='حركة الرخص حسب الفترة', style='Section.TLabel').pack(side=RIGHT)
-        self.chart_period_var = StringVar(value='الأسبوع')
-        chart_combo = ttk.Combobox(chart_head, textvariable=self.chart_period_var, state='readonly', width=10,
-                                   values=('اليوم', 'الأسبوع', 'الشهر'), justify='right')
-        chart_combo.pack(side=LEFT)
-        chart_combo.bind('<<ComboboxSelected>>', lambda _e: self.refresh_dashboard_chart())
-        self.dashboard_period_summary = DisplayStringVar(value='')
-        self.dashboard_period_label = ttk.Label(chart_panel, textvariable=self.dashboard_period_summary, style='Subtitle.TLabel', cursor='hand2')
-        self.dashboard_period_label.pack(anchor=E, pady=(5, 0))
-        self.dashboard_period_label.bind('<Button-1>', lambda _e: self.open_dashboard_details('week_all'))
-        self.dashboard_month_summary = DisplayStringVar(value='')
-        self.dashboard_month_label = ttk.Label(chart_panel, textvariable=self.dashboard_month_summary, style='Subtitle.TLabel', cursor='hand2')
-        self.dashboard_month_label.pack(anchor=E, pady=(2, 0))
-        self.dashboard_month_label.bind('<Button-1>', lambda _e: self.open_dashboard_details('month_all'))
-        self.dashboard_chart = Canvas(chart_panel, height=145, background=('#22312C' if core.setting('theme', 'light') == 'dark' else '#FFFFFF'), highlightthickness=0)
-        self.dashboard_chart.pack(fill=X, expand=True, pady=(3, 0))
-
-        alert_panel = ttk.Frame(overview, style='Surface.TFrame', padding=(13, 10))
-        self.alert_panel = alert_panel
-        alert_panel.pack(side=RIGHT, fill=Y, padx=(5, 0))
-        ttk.Label(alert_panel, text='التنبيهات والمتابعة', style='Section.TLabel').pack(anchor=E, pady=(0, 8))
-        self.alert_summary = DisplayStringVar(value='لا توجد تنبيهات حالية.')
-        self.alert_label = ttk.Label(alert_panel, textvariable=self.alert_summary, style='Good.TLabel',
-                                     wraplength=260, justify='right')
-        self.alert_label.pack(fill=X, pady=3)
-        ttk.Button(alert_panel, text='عرض حالات الخروج المفتوحة', command=self.show_open_exits).pack(fill=X, pady=(7, 2))
-        ttk.Button(alert_panel, text='فتح سجل العمليات', command=self.open_logs).pack(fill=X, pady=2)
-
-        action_row = ttk.Frame(content)
-        action_row.pack(fill=X, padx=18, pady=(0, 7))
-        self.dashboard_action_buttons = []
-        def add_dashboard_action(parent, full, compact, command, style=None, side=RIGHT):
-            button = ttk.Button(parent, text=full, command=command, style=style or 'TButton')
-            button.pack(side=side, padx=3)
-            self.dashboard_action_buttons.append((button, full, compact))
-        add_dashboard_action(action_row, '＋  إصدار رخصة الدخول — تأخر', '＋ دخول — تأخر', lambda: RecordForm(self, 'late'), 'Accent.TButton')
-        add_dashboard_action(action_row, '↩  رخصة عودة بعد الغياب', '↩ عودة بعد الغياب', lambda: RecordForm(self, 'absence_return'))
-        add_dashboard_action(action_row, '⚑  دخول خاص — طرد / إدارة', '⚑ دخول خاص', lambda: RecordForm(self, 'special_entry'))
-        add_dashboard_action(action_row, '⇥  إصدار رخصة خروج', '⇥ خروج', lambda: RecordForm(self, 'exit_permit'), 'Gold.TButton')
-        if self.current_user['role'] == 'admin':
-            add_dashboard_action(action_row, 'التقرير اليومي التفصيلي A4', 'التقرير اليومي A4', self.daily_summary, 'Accent.TButton', LEFT)
-        add_dashboard_action(action_row, 'التقرير الشهري', 'شهري', self.monthly_report, 'TButton', LEFT)
-
-        panel = ttk.Frame(content, style='Surface.TFrame', padding=(13, 10))
-        panel.pack(fill=BOTH, expand=True, padx=22, pady=(0, 12))
-        title_row = ttk.Frame(panel, style='Surface.TFrame')
-        title_row.pack(fill=X, pady=(0, 7))
-        ttk.Label(title_row, text='أحدث العمليات المسجلة', style='Section.TLabel').pack(side=RIGHT)
-        ttk.Label(title_row, text='انقر مرتين لعرض ملف الرخصة', style='Hint.TLabel').pack(side=LEFT)
-        search_row = ttk.Frame(panel, style='Surface.TFrame')
-        search_row.pack(fill=X, pady=(0, 7))
-        ttk.Label(search_row, text='بحث فوري:', style='Hint.TLabel').pack(side=RIGHT, padx=(0, 7))
-        self.quick_search_var = StringVar(value='')
-        self.quick_search_entry = ttk.Entry(search_row, textvariable=self.quick_search_var, justify='right')
-        self.quick_search_entry.pack(side=RIGHT, fill=X, expand=True, padx=5)
-        self.quick_search_entry.bind('<KeyRelease>', lambda _e: self._schedule_record_filter())
-        ttk.Button(search_row, text='مسح', command=self.clear_quick_search).pack(side=LEFT, padx=3)
-        table_wrap = ttk.Frame(panel, style='Surface.TFrame')
-        table_wrap.pack(fill=BOTH, expand=True)
-        cols = ('record_no', 'kind', 'student_name', 'class_name', 'created_at', 'supervisor', 'status')
-        self.tree = ttk.Treeview(table_wrap, columns=cols, show='headings', selectmode='extended')
-        headings = [('record_no', 'رقم الرخصة', 125), ('kind', 'نوع الرخصة', 165), ('student_name', 'اسم التلميذ', 175),
-                    ('class_name', 'القسم', 105), ('created_at', 'تاريخ ووقت الإصدار', 145), ('supervisor', 'المشرف', 105), ('status', 'الحالة', 85)]
-        for col, title, width in headings:
-            self.tree.heading(col, text=title, command=lambda c=col: self._sort_main_tree(c))
-            self.tree.column(col, width=width, anchor=E, stretch=True)
-        self._apply_main_tree_tags()
-        yscroll = ttk.Scrollbar(table_wrap, orient='vertical', command=self.tree.yview)
-        xscroll = ttk.Scrollbar(table_wrap, orient='horizontal', command=self.tree.xview)
-        self.tree.configure(yscrollcommand=yscroll.set, xscrollcommand=xscroll.set)
-        self.tree.pack(side=LEFT, fill=BOTH, expand=True)
-        yscroll.pack(side=RIGHT, fill=Y)
-        xscroll.pack(side='bottom', fill=X)
-        self.tree.bind('<Double-1>', self.open_selected_record)
-        bar = ttk.Frame(panel, style='Surface.TFrame')
-        bar.pack(fill=X, pady=(8, 0))
-        self.record_action_buttons = []
-        def add_record_action(full, compact, command, style=None, side=RIGHT):
-            button = ttk.Button(bar, text=full, command=command, style=style or 'TButton')
-            button.pack(side=side, padx=3)
-            self.record_action_buttons.append((button, full, compact))
-        add_record_action('عرض التفاصيل', 'تفاصيل', self.open_selected_record)
-        add_record_action('إعادة الطباعة', 'إعادة طباعة', self.reprint_selected, 'Accent.TButton')
-        add_record_action('تسجيل العودة', 'عودة', self.return_selected_exit)
-        add_record_action('إلغاء السجل', 'إلغاء', self.cancel_selected, side=LEFT)
-        add_record_action('طباعة رخصتين مختلفتين على A4', 'رخصتان A4', self.print_two_selected, 'Gold.TButton', LEFT)
+        # Clean command-center home: no chart, duplicate actions or record table here.
+        # Detailed history and analytics remain available from their dedicated sections.
         self.status_text = DisplayStringVar(value='')
         status = ttk.Label(content_outer, textvariable=self.status_text, style='Status.TLabel')
         status.pack(fill=X, side='bottom')
