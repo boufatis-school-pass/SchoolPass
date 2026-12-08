@@ -1818,21 +1818,25 @@ class SchoolPassApp:
 
         dark_mode = core.setting('theme', 'light') == 'dark'
         tile_specs = [
-            ('＋', 'إصدار رخصة دخول', 'تسجيل التأخر أو العودة بعد الغياب',
+            ('＋', 'رخصة دخول — تأخر', 'إصدار رخصة وتسجيل الحالة',
              lambda: RecordForm(self, 'late'), '#EAF4FF', '#D6E8FF', '#244F7A'),
             ('↗', 'تصريح خروج', 'إصدار التصريح وتسجيل العودة',
              lambda: RecordForm(self, 'exit_permit'), '#E8F7F0', '#C9EBDD', '#176342'),
-            ('▦', 'إدارة التلاميذ', 'استيراد القائمة والبحث فيها',
-             self.manage_students, '#FFF4E5', '#F9E2BD', '#805018'),
+            ('↩', 'عودة بعد الغياب', 'تسجيل عودة التلميذ',
+             lambda: RecordForm(self, 'absence_return'), '#FFF4E5', '#F9E2BD', '#805018'),
+            ('⚑', 'دخول خاص', 'حالات الطرد أو الدخول الإداري',
+             lambda: RecordForm(self, 'special_entry'), '#F2EDFF', '#E0D5FF', '#573A91'),
             ('⌕', 'سجل العمليات', 'عرض السجلات والبحث والتصفية',
-             self.open_logs, '#F2EDFF', '#E0D5FF', '#573A91'),
+             self.open_logs, '#E7F8FA', '#C8EDF0', '#17616B'),
             ('▤', 'الإحصائيات', 'مؤشرات الأداء وتحليل النتائج',
-             self.show_stats, '#E7F8FA', '#C8EDF0', '#17616B'),
-            ('◷', 'التقرير اليومي', 'إنشاء تقرير يومي للطباعة A4',
-             self.daily_summary, '#FFF0F1', '#F9D5DA', '#8B3341'),
+             self.show_stats, '#FFF0F1', '#F9D5DA', '#8B3341'),
         ]
         if self.current_user['role'] == 'admin':
             tile_specs.extend([
+                ('▦', 'إدارة التلاميذ', 'استيراد القائمة والبحث فيها',
+                 self.manage_students, '#EEF5E8', '#D8E8C8', '#3D642B'),
+                ('◷', 'التقرير اليومي', 'إنشاء تقرير يومي للطباعة A4',
+                 self.daily_summary, '#FFF0F1', '#F9D5DA', '#8B3341'),
                 ('♙', 'الأساتذة والمواد', 'إدارة قائمة الأساتذة واستيرادها',
                  self.manage_teachers, '#EEF5E8', '#D8E8C8', '#3D642B'),
                 ('⚙', 'إعدادات المؤسسة', 'النسخ الاحتياطي والطباعة والصلاحيات',
