@@ -1970,7 +1970,7 @@ class SchoolPassApp:
 
     def customize_dashboard(self):
         """Admin-only customization of shortcut order, visibility, labels and colors."""
-        if self.current_user.get('role') != 'admin':
+        if self.current_user['role'] != 'admin':
             messagebox.showwarning('صلاحيات غير كافية', 'هذه الوظيفة متاحة لمدير النظام فقط.', parent=self.root)
             return
         win = Toplevel(self.root)
