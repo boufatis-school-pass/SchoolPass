@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """Regression tests for Arabic display and logical data handling in Tk widgets."""
+from pathlib import Path
 import tkinter as tk
 from tkinter import ttk
 
@@ -54,7 +55,8 @@ def test_arabic_font_configuration_updates_tk_default_font():
         selected = app._configure_arabic_fonts(root)
         actual = str(root.tk.call('font', 'actual', 'TkDefaultFont', '-family'))
         assert selected
-        assert actual == selected
+        if selected != 'TkDefaultFont':  # Tahoma/Arial/Segoe UI exist (Windows)
+            assert actual.casefold() == selected.casefold()
     finally:
         root.destroy()
 
@@ -78,4 +80,5 @@ def test_launcher_tile_labels_are_arabic_and_mixed_text_is_preserved():
               "دخول خاص", "سجل العمليات", "الإحصائيات", "إدارة التلاميذ")
     for label in labels:
         assert any(chr(0x0600) <= char <= chr(0x06ff) for char in label)
-    assert "4.9.6" in open(app.__file__, encoding="utf-8").read() or app.core.APP_VERSION == "4.9.6"
+    version_file = Path(__file__).with_name("VERSION.txt").read_text(encoding="utf-8").strip()
+    assert app.core.APP_VERSION == version_file
