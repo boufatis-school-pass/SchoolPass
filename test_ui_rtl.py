@@ -77,5 +77,5 @@ def test_launcher_tile_labels_are_arabic_and_mixed_text_is_preserved():
     labels = ("الوصول السريع", "رخصة دخول — تأخر", "تصريح خروج", "عودة بعد الغياب",
               "دخول خاص", "سجل العمليات", "الإحصائيات", "إدارة التلاميذ")
     for label in labels:
-        assert any("\\u0600" <= char <= "\\u06ff" for char in label)
+        assert any(chr(0x0600) <= char <= chr(0x06ff) for char in label)
     assert "4.9.6" in open(app.__file__, encoding="utf-8").read() or app.core.APP_VERSION == "4.9.6"
