@@ -607,7 +607,7 @@ def ask_password(parent, title: str, prompt: str) -> str | None:
     bar = ttk.Frame(dialog)
     bar.pack(pady=12)
     ttk.Button(bar, text='متابعة', command=ok, style='Accent.TButton').pack(side=RIGHT, padx=5)
-    ttk.Button(bar, text='إلغاء', command=dialog.destroy).pack(side=RIGHT, padx=5)
+    ttk.Button(bar, text='إلغاء دون حفظ', command=dialog.destroy).pack(side=RIGHT, padx=5)
     ent.bind('<Return>', lambda _e: ok())
     ent.focus_set()
     parent.wait_window(dialog)
@@ -1805,9 +1805,6 @@ class SchoolPassApp:
         self.refresh_button.pack(side=LEFT, padx=2)
         self.update_button = ttk.Button(controls, text='بحث عن تحديثات', command=self.check_for_updates)
         self.update_button.pack(side=LEFT, padx=2)
-        if self.current_user['role'] == 'admin':
-            self.customize_button = ttk.Button(controls, text='تخصيص لوحة القيادة', command=self.customize_dashboard, style='Accent.TButton')
-            self.customize_button.pack(side=LEFT, padx=2)
         self.theme_button = ttk.Button(controls, text=('☀  الوضع النهاري' if core.setting('theme', 'light') == 'dark' else '☾  الوضع الليلي'), command=self.toggle_theme)
         self.theme_button.pack(side=LEFT, padx=2)
         self.user_badge = ttk.Label(toolbar, text=f"{self.current_user['display_name']}  •  {'مدير النظام' if self.current_user['role']=='admin' else 'مشرف'}",
@@ -1820,8 +1817,13 @@ class SchoolPassApp:
         launcher.pack(fill=X, padx=18, pady=(2, 10))
         launcher_head = ttk.Frame(launcher)
         launcher_head.pack(fill=X, pady=(0, 6))
-        ttk.Label(launcher_head, text='الوصول السريع', style='Section.TLabel').pack(side=RIGHT)
-        ttk.Label(launcher_head, text='اختر المهمة مباشرة دون التنقل بين القوائم',
+        ttk.Label(launcher_head, text='الوصول السريع', style='Section.TLabel').pack(side=RIGHT, padx=(0, 10))
+        if self.current_user['role'] == 'admin':
+            self.customize_button = ttk.Button(
+                launcher_head, text='⚙  إدارة تصميم لوحة القيادة',
+                command=self.customize_dashboard, style='Accent.TButton')
+            self.customize_button.pack(side=RIGHT, padx=8)
+        ttk.Label(launcher_head, text='يمكنك إدارة البطاقات وتغيير ترتيبها ومظهرها',
                   style='Hint.TLabel').pack(side=LEFT)
 
         # Keep the grid-managed tiles in their own child frame. The launcher
@@ -1974,9 +1976,9 @@ class SchoolPassApp:
             messagebox.showwarning('صلاحيات غير كافية', 'هذه الوظيفة متاحة لمدير النظام فقط.', parent=self.root)
             return
         win = Toplevel(self.root)
-        win.title('مركز تخصيص لوحة القيادة')
-        win.geometry('690x560')
-        win.minsize(580, 460)
+        win.title('مركز إدارة تصميم لوحة القيادة')
+        win.geometry('820x620')
+        win.minsize(700, 540)
         win.transient(self.root)
         win.grab_set()
         prefs = json.loads(json.dumps(getattr(self, 'dashboard_preferences', {})))
@@ -1989,7 +1991,7 @@ class SchoolPassApp:
                 'الأساتذة والمواد', 'إعدادات المؤسسة']
         order = prefs.get('order', [])
         keys.sort(key=lambda key: order.index(key) if key in order else 999)
-        ttk.Label(win, text='رتّب البطاقات، وأظهرها أو أخفها، وغيّر تسمياتها وألوانها.',
+        ttk.Label(win, text='مركز التحكم بالواجهة: اختر بطاقة ثم عدّل اسمها ولونها وترتيبها أو أخفها. التغييرات لا تمس بيانات التلاميذ.',
                   style='Subtitle.TLabel').pack(anchor=E, padx=18, pady=(16, 8))
         body = ttk.Frame(win)
         body.pack(fill=BOTH, expand=True, padx=16, pady=8)
@@ -2048,8 +2050,8 @@ class SchoolPassApp:
                 messagebox.showinfo('لون البطاقة', 'تم اختيار اللون؛ احفظ التخصيص لتطبيقه.', parent=win)
         ttk.Button(buttons, text='↑ للأعلى', command=lambda: move(-1)).pack(fill=X, pady=3)
         ttk.Button(buttons, text='↓ للأسفل', command=lambda: move(1)).pack(fill=X, pady=3)
-        ttk.Button(buttons, text='إظهار / إخفاء', command=toggle).pack(fill=X, pady=3)
-        ttk.Button(buttons, text='اختيار اللون', command=choose_color).pack(fill=X, pady=3)
+        ttk.Button(buttons, text='إظهار البطاقة / إخفاؤها', command=toggle).pack(fill=X, pady=3)
+        ttk.Button(buttons, text='تغيير لون البطاقة', command=choose_color).pack(fill=X, pady=3)
         name_var = StringVar()
         row = ttk.Frame(win)
         row.pack(fill=X, padx=18, pady=8)
@@ -2075,8 +2077,8 @@ class SchoolPassApp:
                        'سجل العمليات', 'الإحصائيات', 'إدارة التلاميذ', 'التقرير اليومي',
                        'الأساتذة والمواد', 'إعدادات المؤسسة']
             render()
-        ttk.Button(footer, text='استعادة الافتراضي', command=reset).pack(side=RIGHT)
-        ttk.Button(footer, text='حفظ التخصيص', command=save, style='Accent.TButton').pack(side=LEFT)
+        ttk.Button(footer, text='استعادة التصميم الأصلي', command=reset).pack(side=RIGHT)
+        ttk.Button(footer, text='حفظ تصميمي', command=save, style='Accent.TButton').pack(side=LEFT)
         ttk.Button(footer, text='إلغاء', command=win.destroy).pack(side=LEFT, padx=5)
         render()
 
