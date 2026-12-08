@@ -81,7 +81,7 @@ jobs:
 
   build-windows:
     name: Build Windows installer on demand
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish-4.9.4]'))
+    if: github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish-4.9.4]'))
     needs: tests
     runs-on: windows-latest
     permissions:
@@ -105,7 +105,7 @@ jobs:
         run: .\build_windows.ps1 -SkipTests
 
       - name: Upload Windows installer artifact
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: SchoolPass-Windows-x64
