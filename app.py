@@ -19,7 +19,7 @@ from datetime import datetime, date
 from pathlib import Path
 from tkinter import (
     Tk, Toplevel, StringVar, BooleanVar, messagebox, filedialog, colorchooser,
-    END, BOTH, LEFT, RIGHT, X, Y, E, Canvas
+    END, BOTH, LEFT, RIGHT, X, Y, E, Canvas, Listbox
 )
 from tkinter import ttk
 
@@ -1857,8 +1857,27 @@ class SchoolPassApp:
                 ('⚙', 'إعدادات المؤسسة', 'النسخ الاحتياطي والطباعة والصلاحيات',
                  self.settings_dialog, '#F0F2F7', '#DCE2EF', '#394A70'),
             ])
+        try:
+            self.dashboard_preferences = json.loads(core.setting('dashboard_preferences', '{}') or '{}')
+            if not isinstance(self.dashboard_preferences, dict):
+                self.dashboard_preferences = {}
+        except (TypeError, ValueError):
+            self.dashboard_preferences = {}
+        prefs = self.dashboard_preferences
+        saved_order = prefs.get('order', [])
+        order_map = {name: index for index, name in enumerate(saved_order)}
+        tile_specs.sort(key=lambda item: order_map.get(item[1], 999))
+        hidden = set(prefs.get('hidden', [])) if self.current_user['role'] == 'admin' else set()
+        tile_specs = [item for item in tile_specs if item[1] not in hidden]
         self.launcher_tiles = []
-        for symbol, title, description, command, light_bg, light_border, light_ink in tile_specs:
+        self.launcher_tile_records = []
+        for symbol, original_title, description, command, light_bg, light_border, light_ink in tile_specs:
+            title = prefs.get('labels', {}).get(original_title, original_title)
+            custom_color = prefs.get('colors', {}).get(original_title)
+            if custom_color and re.fullmatch(r'#[0-9A-Fa-f]{6}', custom_color):
+                light_bg = custom_color
+                light_border = _shade(custom_color, 0.82)
+                light_ink = core.text_color_for(custom_color)
             tile_bg = '#263A34' if dark_mode else light_bg
             tile_border = '#547567' if dark_mode else light_border
             tile_ink = '#F0F5F2' if dark_mode else light_ink
@@ -1901,6 +1920,7 @@ class SchoolPassApp:
             tile.bind('<Return>', activate_tile)
             tile.bind('<space>', activate_tile)
             self.launcher_tiles.append(tile)
+            self.launcher_tile_records.append({'key': original_title, 'widget': tile})
 
         # KPI cards remain the live operational summary below the task launcher.
         cards = ttk.Frame(content)
@@ -1947,6 +1967,130 @@ class SchoolPassApp:
         self.tree.tag_configure('exit', background='#263F34' if dark else '#F0F7F2', foreground='#D9EDE2' if dark else '#1E2B25')
         self.tree.tag_configure('special', background='#4A302B' if dark else '#FFF1EC', foreground='#F6DDD6' if dark else '#4D271D')
         self.tree.tag_configure('cancelled', foreground='#FF9C9C' if dark else '#A12D2D')
+
+    def customize_dashboard(self):
+        """Admin-only customization of shortcut order, visibility, labels and colors."""
+        if self.current_user.get('role') != 'admin':
+            messagebox.showwarning('صلاحيات غير كافية', 'هذه الوظيفة متاحة لمدير النظام فقط.', parent=self.root)
+            return
+        win = Toplevel(self.root)
+        win.title('مركز تخصيص لوحة القيادة')
+        win.geometry('690x560')
+        win.minsize(580, 460)
+        win.transient(self.root)
+        win.grab_set()
+        prefs = json.loads(json.dumps(getattr(self, 'dashboard_preferences', {})))
+        prefs.setdefault('order', [])
+        prefs.setdefault('hidden', [])
+        prefs.setdefault('labels', {})
+        prefs.setdefault('colors', {})
+        keys = ['رخصة دخول — تأخر', 'تصريح خروج', 'عودة بعد الغياب', 'دخول خاص',
+                'سجل العمليات', 'الإحصائيات', 'إدارة التلاميذ', 'التقرير اليومي',
+                'الأساتذة والمواد', 'إعدادات المؤسسة']
+        order = prefs.get('order', [])
+        keys.sort(key=lambda key: order.index(key) if key in order else 999)
+        ttk.Label(win, text='رتّب البطاقات، وأظهرها أو أخفها، وغيّر تسمياتها وألوانها.',
+                  style='Subtitle.TLabel').pack(anchor=E, padx=18, pady=(16, 8))
+        body = ttk.Frame(win)
+        body.pack(fill=BOTH, expand=True, padx=16, pady=8)
+        listing = Listbox(body, activestyle='none', font=(UI_FONT_FAMILY, 11), height=14,
+                          selectmode='browse', justify='right')
+        listing.pack(side=RIGHT, fill=BOTH, expand=True, padx=(8, 0))
+        buttons = ttk.Frame(body)
+        buttons.pack(side=LEFT, fill=Y)
+        def selected():
+            value = listing.curselection()
+            return value[0] if value else None
+        def render(index=0):
+            listing.delete(0, END)
+            for key in keys:
+                marker = '✓' if key not in prefs['hidden'] else '—'
+                listing.insert(END, marker + '   ' + prefs['labels'].get(key, key))
+            if keys:
+                listing.selection_set(max(0, min(index, len(keys)-1)))
+        def move(delta):
+            index = selected()
+            if index is None:
+                return
+            target = index + delta
+            if 0 <= target < len(keys):
+                keys[index], keys[target] = keys[target], keys[index]
+                render(target)
+        def toggle():
+            index = selected()
+            if index is None:
+                return
+            key = keys[index]
+            if key in prefs['hidden']:
+                prefs['hidden'].remove(key)
+            else:
+                prefs['hidden'].append(key)
+            render(index)
+        def rename():
+            index = selected()
+            if index is None:
+                return
+            key = keys[index]
+            value = name_var.get().strip()
+            if not value:
+                messagebox.showwarning('اسم غير صالح', 'اكتب اسماً للبطاقة أولاً.', parent=win)
+                return
+            prefs['labels'][key] = value[:48]
+            render(index)
+        def choose_color():
+            index = selected()
+            if index is None:
+                return
+            key = keys[index]
+            result = colorchooser.askcolor(parent=win, title='لون البطاقة')
+            if result and result[1]:
+                prefs['colors'][key] = result[1]
+                messagebox.showinfo('لون البطاقة', 'تم اختيار اللون؛ احفظ التخصيص لتطبيقه.', parent=win)
+        ttk.Button(buttons, text='↑ للأعلى', command=lambda: move(-1)).pack(fill=X, pady=3)
+        ttk.Button(buttons, text='↓ للأسفل', command=lambda: move(1)).pack(fill=X, pady=3)
+        ttk.Button(buttons, text='إظهار / إخفاء', command=toggle).pack(fill=X, pady=3)
+        ttk.Button(buttons, text='اختيار اللون', command=choose_color).pack(fill=X, pady=3)
+        name_var = StringVar()
+        row = ttk.Frame(win)
+        row.pack(fill=X, padx=18, pady=8)
+        ttk.Label(row, text='اسم البطاقة:', style='Hint.TLabel').pack(side=RIGHT, padx=5)
+        ttk.Entry(row, textvariable=name_var, justify='right').pack(side=RIGHT, fill=X, expand=True)
+        ttk.Button(row, text='تطبيق الاسم', command=rename).pack(side=LEFT, padx=4)
+        def save():
+            prefs['order'] = keys[:]
+            try:
+                core.set_setting('dashboard_preferences', json.dumps(prefs, ensure_ascii=False))
+                self.dashboard_preferences = prefs
+                audit(self.current_user['id'], 'تخصيص لوحة القيادة', 'settings', 'dashboard_preferences',
+                      'تغيير ترتيب البطاقات وظهورها وتسمياتها وألوانها')
+                win.destroy()
+                self._rebuild_dashboard_view()
+            except USER_ERRORS as exc:
+                show_error(win, 'تعذر حفظ التخصيص', exc)
+        footer = ttk.Frame(win)
+        footer.pack(fill=X, padx=16, pady=(4, 14))
+        def reset():
+            prefs.update({'order': [], 'hidden': [], 'labels': {}, 'colors': {}})
+            keys[:] = ['رخصة دخول — تأخر', 'تصريح خروج', 'عودة بعد الغياب', 'دخول خاص',
+                       'سجل العمليات', 'الإحصائيات', 'إدارة التلاميذ', 'التقرير اليومي',
+                       'الأساتذة والمواد', 'إعدادات المؤسسة']
+            render()
+        ttk.Button(footer, text='استعادة الافتراضي', command=reset).pack(side=RIGHT)
+        ttk.Button(footer, text='حفظ التخصيص', command=save, style='Accent.TButton').pack(side=LEFT)
+        ttk.Button(footer, text='إلغاء', command=win.destroy).pack(side=LEFT, padx=5)
+        render()
+
+    def _rebuild_dashboard_view(self):
+        """Recreate the presentation after changing dashboard preferences."""
+        try:
+            for child in self.root.winfo_children():
+                child.destroy()
+            make_style(self.root)
+            self.build_ui()
+            self.status_text.set(self.base_status)
+            self.refresh_records()
+        except Exception as exc:
+            show_error(self.root, 'تعذر تطبيق تخصيص لوحة القيادة', exc)
 
     def toggle_theme(self):
         """Persist and apply the light/dark theme without changing school data."""
