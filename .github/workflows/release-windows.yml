@@ -83,7 +83,7 @@ jobs:
 
   build-windows:
     name: Build Windows installer on demand
-    if: github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish-4.9.4]'))
+    if: github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish-4.9.9]'))
     needs: tests
     runs-on: windows-latest
     permissions:
@@ -118,12 +118,12 @@ jobs:
           retention-days: 7
 
       - name: Publish release installer
-        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish-4.9.4]'))
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish-4.9.9]'))
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v4.9.4' }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v4.9.9' }}
           target_commitish: ${{ github.sha }}
-          name: SchoolPass ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v4.9.4' }}
+          name: SchoolPass ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v4.9.9' }}
           generate_release_notes: true
           files: |
             dist/SchoolPass_Setup.exe
