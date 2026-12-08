@@ -45,3 +45,21 @@ def test_combobox_keeps_logical_arabic_value():
         assert combo.get() == "عودة"
     finally:
         root.destroy()
+
+
+def test_arabic_font_configuration_updates_tk_default_font():
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        selected = app._configure_arabic_fonts(root)
+        actual = str(root.tk.call('font', 'actual', 'TkDefaultFont', '-family'))
+        assert selected
+        assert actual == selected
+    finally:
+        root.destroy()
+
+
+def test_arabic_display_keeps_mixed_numbers_and_latin_text():
+    visual = app.rtl_display('رقم الرخصة 123 - SchoolPass')
+    assert '123' in visual
+    assert 'SchoolPass' in visual
