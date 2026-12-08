@@ -1805,7 +1805,87 @@ class SchoolPassApp:
                                     style='Badge.TLabel')
         self.user_badge.pack(side=RIGHT, padx=(0, 6), anchor='center')
 
-        # KPI cards in a responsive 3x2 grid (no squeezed six-card row on 1366x768).
+        # Large, keyboard-accessible launch tiles inspired by modern school command centers.
+        # These are shortcuts only: every tile calls the existing, permission-checked workflow.
+        launcher = ttk.Frame(content)
+        launcher.pack(fill=X, padx=18, pady=(2, 10))
+        self.launcher_frame = launcher
+        launcher_head = ttk.Frame(launcher)
+        launcher_head.pack(fill=X, pady=(0, 6))
+        ttk.Label(launcher_head, text='الوصول السريع', style='Section.TLabel').pack(side=RIGHT)
+        ttk.Label(launcher_head, text='اختر المهمة مباشرة دون التنقل بين القوائم',
+                  style='Hint.TLabel').pack(side=LEFT)
+
+        dark_mode = core.setting('theme', 'light') == 'dark'
+        tile_specs = [
+            ('＋', 'إصدار رخصة دخول', 'تسجيل التأخر أو العودة بعد الغياب',
+             lambda: RecordForm(self, 'late'), '#EAF4FF', '#D6E8FF', '#244F7A'),
+            ('↗', 'تصريح خروج', 'إصدار التصريح وتسجيل العودة',
+             lambda: RecordForm(self, 'exit_permit'), '#E8F7F0', '#C9EBDD', '#176342'),
+            ('▦', 'إدارة التلاميذ', 'استيراد القائمة والبحث فيها',
+             self.manage_students, '#FFF4E5', '#F9E2BD', '#805018'),
+            ('⌕', 'سجل العمليات', 'عرض السجلات والبحث والتصفية',
+             self.open_logs, '#F2EDFF', '#E0D5FF', '#573A91'),
+            ('▤', 'الإحصائيات', 'مؤشرات الأداء وتحليل النتائج',
+             self.show_stats, '#E7F8FA', '#C8EDF0', '#17616B'),
+            ('◷', 'التقرير اليومي', 'إنشاء تقرير يومي للطباعة A4',
+             self.daily_summary, '#FFF0F1', '#F9D5DA', '#8B3341'),
+        ]
+        if self.current_user['role'] == 'admin':
+            tile_specs.extend([
+                ('♙', 'الأساتذة والمواد', 'إدارة قائمة الأساتذة واستيرادها',
+                 self.manage_teachers, '#EEF5E8', '#D8E8C8', '#3D642B'),
+                ('⚙', 'إعدادات المؤسسة', 'النسخ الاحتياطي والطباعة والصلاحيات',
+                 self.settings_dialog, '#F0F2F7', '#DCE2EF', '#394A70'),
+            ])
+        self.launcher_tiles = []
+        for symbol, title, description, command, light_bg, light_border, light_ink in tile_specs:
+            tile_bg = '#263A34' if dark_mode else light_bg
+            tile_border = '#547567' if dark_mode else light_border
+            tile_ink = '#F0F5F2' if dark_mode else light_ink
+            tile = Canvas(launcher, height=112, highlightthickness=0, bd=0,
+                          background=_window_background(), cursor='hand2', takefocus=True)
+            tile.grid(sticky='nsew', padx=4, pady=4)
+            shape = tile.create_polygon(14, 2, 260, 2, 270, 12, 270, 100, 260, 110,
+                                        14, 110, 4, 100, 4, 12, smooth=True,
+                                        splinesteps=20, fill=tile_bg, outline=tile_border, width=2)
+            icon = tile.create_oval(0, 0, 42, 42, fill=tile_border, outline='')
+            icon_text = tile.create_text(21, 21, text=symbol, fill=tile_ink,
+                                          font=(UI_FONT_FAMILY, 17, 'bold'))
+            title_id = tile.create_text(0, 62, text=rtl_display(title), fill=tile_ink,
+                                        font=(UI_FONT_FAMILY, 11, 'bold'), anchor='center')
+            desc_id = tile.create_text(0, 84, text=rtl_display(description), fill=tile_ink,
+                                       font=(UI_FONT_FAMILY, 8), anchor='center')
+            tile_state = {'hover': False}
+            def resize_tile(event, canvas=tile, ids=(shape, icon, icon_text, title_id, desc_id)):
+                w = max(190, int(event.width))
+                canvas.coords(ids[0], 14, 2, w-14, 2, w-4, 12, w-4, 100, w-14, 110,
+                              14, 110, 4, 100, 4, 12)
+                cx = w // 2
+                canvas.coords(ids[1], cx-21, 10, cx+21, 52)
+                canvas.coords(ids[2], cx, 31)
+                canvas.coords(ids[3], cx, 68)
+                canvas.coords(ids[4], cx, 91)
+            tile.bind('<Configure>', resize_tile)
+            def enter_tile(_event=None, canvas=tile, state=tile_state, shape_id=shape, border=tile_border):
+                state['hover'] = True
+                canvas.itemconfigure(shape_id, fill=('#304B41' if dark_mode else border))
+            def leave_tile(_event=None, canvas=tile, state=tile_state, shape_id=shape, bg=tile_bg):
+                state['hover'] = False
+                canvas.itemconfigure(shape_id, fill=bg)
+            def activate_tile(_event=None, callback=command):
+                callback()
+                return 'break'
+            tile.bind('<Enter>', enter_tile)
+            tile.bind('<Leave>', leave_tile)
+            tile.bind('<Button-1>', activate_tile)
+            tile.bind('<Return>', activate_tile)
+            tile.bind('<space>', activate_tile)
+            self.launcher_tiles.append(tile)
+
+        # KPI cards remain the live operational summary below the task launcher.
+        cards = ttk.Frame(content)
+        cards.pack(fill=X, padx=18, pady=(2, 8))
         cards = ttk.Frame(content)
         cards.pack(fill=X, padx=18, pady=(2, 8))
         self.card_values = {}
@@ -1976,6 +2056,14 @@ class SchoolPassApp:
             for col in range(3):
                 self.cards_frame.grid_columnconfigure(col, weight=1 if col < columns else 0,
                                                       uniform='kpi' if col < columns else '')
+        launcher_columns = 4 if width >= 1120 else (3 if width >= 820 else (2 if width >= 520 else 1))
+        if hasattr(self, 'launcher_tiles') and hasattr(self, 'launcher_frame'):
+            for col in range(4):
+                self.launcher_frame.grid_columnconfigure(col, weight=1 if col < launcher_columns else 0,
+                                                          uniform='launcher' if col < launcher_columns else '')
+            for index, tile in enumerate(self.launcher_tiles):
+                tile.grid_configure(row=index // launcher_columns, column=index % launcher_columns,
+                                    sticky='nsew')
         compact = width < 900
         if hasattr(self, 'maximize_button'):
             self.maximize_button.configure(text='□ تكبير' if compact else '□ استعادة / تكبير')
