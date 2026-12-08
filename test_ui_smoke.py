@@ -331,7 +331,7 @@ class TestGuiSmoke(unittest.TestCase):
         self.assertIn(self.app.rtl_display("إضافة أستاذ"), texts)
         self.assertIn(self.app.rtl_display("استيراد Excel / CSV"), texts)
         self.assertIn(self.app.rtl_display("تنزيل قالب Excel"), texts)
-        self.assertIn(self.app.rtl_display("اللقب والاسم"), texts)
+        self.assertIn(self.app.rtl_display("النموذج المعتمد للاستيراد: اللقب، الاسم، المادة — ويمكن أيضًا قراءة القالب القديم باسم الأستاذ والمادة"), texts)
         self.assertIn(self.app.rtl_display("المادة"), texts)
 
 
