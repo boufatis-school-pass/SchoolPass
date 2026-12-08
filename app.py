@@ -583,7 +583,10 @@ class ScrollableFrame(ttk.Frame):
     """A width-following vertical content area with reliable Windows mouse-wheel scrolling."""
     def __init__(self, master, *, inner_style='TFrame', canvas_background=None, width=None, **kwargs):
         super().__init__(master, width=width, **kwargs)
-        self.canvas = Canvas(self, highlightthickness=0, bd=0,
+        # A Canvas requests ~10 cm by default and Frame(width=) is ignored while children propagate size,
+        # so an explicit width must be forwarded to the canvas or the pane stays ~400 px wide.
+        canvas_options = {'width': int(width)} if width else {}
+        self.canvas = Canvas(self, highlightthickness=0, bd=0, **canvas_options,
                              background=canvas_background or _window_background())
         self.scrollbar = ttk.Scrollbar(self, orient='vertical', command=self.canvas.yview)
         self.canvas.configure(yscrollcommand=self.scrollbar.set)
@@ -1775,7 +1778,7 @@ class SchoolPassApp:
         def rounded_nav(label, command, *, parent=None, group=False, indent=0):
             """Native Canvas pill button: reliable rounded shape and Arabic text on Windows."""
             height = 44
-            canvas = Canvas(parent or sidebar, height=height, highlightthickness=0, bd=0,
+            canvas = Canvas(parent or sidebar, width=1, height=height, highlightthickness=0, bd=0,
                             background=sidebar_bg, cursor='hand2')
             canvas.pack(fill=X, padx=(10 + indent, 10), pady=3)
             state = {'hover': False, 'open': False}
@@ -1822,7 +1825,7 @@ class SchoolPassApp:
                     body.pack_forget()
                 header_label = ('-  ' if state['open'] else '+  ') + title
                 header.itemconfigure(header_text, text=rtl_display(header_label))
-            header = Canvas(holder, height=43, highlightthickness=0, bd=0,
+            header = Canvas(holder, width=1, height=43, highlightthickness=0, bd=0,
                             background=sidebar_bg, cursor='hand2')
             header.pack(fill=X, padx=10, pady=2)
             header_shape = header.create_polygon(10,1,220,1,229,9,229,34,220,42,10,42,1,34,1,9,
