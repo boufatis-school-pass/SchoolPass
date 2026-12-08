@@ -1880,7 +1880,7 @@ class SchoolPassApp:
         self.main_scroll = main_scroll
         content = main_scroll.inner
         self.content_frame = content
-        content.bind('<Configure>', lambda event: self._adapt_dashboard_layout(event.width))
+        content.bind('<Configure>', lambda event: self._adapt_dashboard_layout(event.width), add='+')  # add='+' keeps ScrollableFrame's scroll-region updater
         header = ttk.Frame(content)
         header.pack(fill=X, padx=18, pady=(14, 7))
         right_head = ttk.Frame(header)
@@ -3029,8 +3029,11 @@ class SchoolPassApp:
         yscroll=ttk.Scrollbar(win,orient='vertical',command=tree.yview)
         xscroll=ttk.Scrollbar(win,orient='horizontal',command=tree.xview)
         tree.configure(yscrollcommand=yscroll.set,xscrollcommand=xscroll.set)
-        tree.pack(side=LEFT,fill=BOTH,expand=True,padx=(14,0),pady=(0,8)); yscroll.pack(side=RIGHT,fill=Y,padx=(0,14),pady=(0,8))
+        # Pack order matters: bottom bars first, then the right scrollbar, then the expanding tree.
+        # Otherwise the later action bar is squeezed into the thin strip between tree and scrollbar.
         xscroll.pack(side='bottom',fill=X,padx=14,pady=(0,4))
+        yscroll.pack(side=RIGHT,fill=Y,padx=(0,14),pady=(0,8))
+        tree.pack(side=LEFT,fill=BOTH,expand=True,padx=(14,0),pady=(0,8))
         state = {'rows': [], 'sort': {}, 'page': 0, 'page_size': 200, 'total': 0, 'search_after': None}
         page_text = DisplayStringVar(value='')
         ttk.Label(row2, textvariable=page_text).pack(side=LEFT, padx=8)
@@ -3099,7 +3102,7 @@ class SchoolPassApp:
             try: out=core.create_filtered_records_report_pdf(path,current_filters(),self.current_user['id'])
             except Exception as exc: show_error(win,'تعذر إنشاء التقرير',exc); return
             core.open_pdf(out)
-        bar=ttk.Frame(win); bar.pack(fill=X,padx=14,pady=(0,12))
+        bar=ttk.Frame(win); bar.pack(side='bottom',fill=X,padx=14,pady=(0,12),before=xscroll)
         previous_button = ttk.Button(bar, text='الصفحة السابقة', command=lambda: change_page(-1))
         previous_button.pack(side=RIGHT, padx=3)
         next_button = ttk.Button(bar, text='الصفحة التالية', command=lambda: change_page(1))
@@ -3241,7 +3244,7 @@ class SchoolPassApp:
         win.transient(self.root)
         ttk.Label(win, text='لوحة الإحصائيات والتقارير', style='Title.TLabel').pack(pady=(14, 5))
         controls = ttk.Frame(win); controls.pack(fill=X,padx=18,pady=5)
-        period = StringVar(value='الأسبوع')
+        period = ComboStringVar(['اليوم','الأسبوع','الشهر'], value='الأسبوع')
         ttk.Label(controls,text='الفترة البيانية:').pack(side=RIGHT,padx=5)
         combo=ttk.Combobox(controls,textvariable=period,state='readonly',values=('اليوم','الأسبوع','الشهر'),width=12,justify='right')
         combo.pack(side=RIGHT,padx=5)
@@ -3264,7 +3267,7 @@ class SchoolPassApp:
                 if len(data['labels'])<=10 or i%5==0 or i==len(data['labels'])-1: chart.create_text(cx,b+13,text=lab,font=(UI_FONT_FAMILY,7),fill='#667A73')
             x=r-5
             for _k,label,color in reversed(series):
-                chart.create_rectangle(x-88,3,x-80,11,fill=color,outline=''); chart.create_text(x-92,7,text=label,anchor='e',font=(UI_FONT_FAMILY,8),fill='#52665E'); x-=110
+                chart.create_rectangle(x-88,3,x-80,11,fill=color,outline=''); chart.create_text(x-92,7,text=rtl_display(label),anchor='e',font=(UI_FONT_FAMILY,8),fill='#52665E'); x-=110
         combo.bind('<<ComboboxSelected>>',draw_chart)
         frame=ttk.Frame(win);frame.pack(fill=BOTH,expand=True,padx=18,pady=8)
         text_widget=__import__('tkinter').Text(
