@@ -2225,6 +2225,7 @@ class SchoolPassApp:
             core.set_setting('theme', selected)
             make_style(self.root)
             self._apply_main_tree_tags()
+            self._apply_home_activity_tags()
             surface_background = '#17211E' if selected == 'dark' else core.get_theme_colors()[1]
             if hasattr(self, 'main_scroll'):
                 self.main_scroll.set_canvas_background(surface_background)
@@ -3010,7 +3011,7 @@ class SchoolPassApp:
         row2 = ttk.Frame(win); row2.pack(fill=X, padx=14, pady=(0, 7))
         ttk.Label(row2, text='من:').pack(side=RIGHT, padx=(5, 2)); ttk.Entry(row2, textvariable=date_from, width=12, justify='center').pack(side=RIGHT, padx=3)
         ttk.Label(row2, text='إلى:').pack(side=RIGHT, padx=(5, 2)); ttk.Entry(row2, textvariable=date_to, width=12, justify='center').pack(side=RIGHT, padx=3)
-        ttk.Button(row2, text='تطبيق الفلاتر', command=lambda: refresh(), style='Accent.TButton').pack(side=RIGHT, padx=8)
+        ttk.Button(row2, text='تطبيق الفلاتر', command=lambda: apply_filters(), style='Accent.TButton').pack(side=RIGHT, padx=8)
         ttk.Button(row2, text='مسح الفلاتر', command=lambda: clear_filters()).pack(side=RIGHT, padx=3)
         result_count = DisplayStringVar(value='')
         ttk.Label(row2, textvariable=result_count).pack(side=LEFT, padx=8)
@@ -3058,6 +3059,9 @@ class SchoolPassApp:
             page_text.set(f"عرض {start_no}–{end_no} من {state['total']}")
             previous_button.configure(state='normal' if state['page'] > 0 else 'disabled')
             next_button.configure(state='normal' if end_no < state['total'] else 'disabled')
+        def apply_filters():
+            state['page'] = 0
+            refresh()
         def clear_filters():
             state['page'] = 0
             q.set(''); kind.set('الكل'); status.set('الكل'); supervisor.set('الكل'); class_filter.set('الكل'); date_from.set(''); date_to.set(''); refresh()
@@ -3102,7 +3106,7 @@ class SchoolPassApp:
         ttk.Button(bar,text='تصدير النتائج CSV',command=export_filtered_csv).pack(side=LEFT,padx=3)
         ttk.Button(bar,text='تقرير PDF قابل للطباعة',command=export_filtered_pdf).pack(side=LEFT,padx=3)
         ttk.Button(bar,text='تصدير كل السجل',command=self.export_records).pack(side=LEFT,padx=3)
-        tree.bind('<Double-1>',selected_details); ent.bind('<Return>',lambda _e:refresh()); ent.bind('<KeyRelease>',schedule_search)
+        tree.bind('<Double-1>',selected_details); ent.bind('<Return>',lambda _e:apply_filters()); ent.bind('<KeyRelease>',schedule_search)
         refresh()
 
     def export_records(self):
