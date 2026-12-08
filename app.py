@@ -35,6 +35,58 @@ _INSTANCE_LOCK = None
 
 
 # ---------------------------------------------------------------- UI helpers
+def _dialog_accent_color() -> str:
+    try:
+        return core.get_theme_colors()[0]
+    except Exception:
+        return "#185A8D"
+
+
+def _center_toplevel(win) -> None:
+    """Center a modal window over its owner and keep it inside the visible screen."""
+    try:
+        win.update_idletasks()
+        width, height = int(win.winfo_width()), int(win.winfo_height())
+        if width <= 1 or height <= 1:
+            geometry = str(win.geometry() or "")
+            match = re.match(r"^(\d+)x(\d+)", geometry)
+            if match:
+                width, height = int(match.group(1)), int(match.group(2))
+        screen_w = int(win.winfo_screenwidth() or 1366)
+        screen_h = int(win.winfo_screenheight() or 768)
+        parent = getattr(win, "master", None)
+        if callable(parent):
+            parent = None
+        try:
+            if parent is not None and parent.winfo_exists():
+                parent.update_idletasks()
+                x = int(parent.winfo_rootx()) + (int(parent.winfo_width()) - width) // 2
+                y = int(parent.winfo_rooty()) + (int(parent.winfo_height()) - height) // 2
+            else:
+                x, y = (screen_w - width) // 2, (screen_h - height) // 2
+        except Exception:
+            x, y = (screen_w - width) // 2, (screen_h - height) // 2
+        x = max(8, min(x, max(8, screen_w - width - 8)))
+        y = max(8, min(y, max(8, screen_h - height - 42)))
+        win.geometry(f"+{x}+{y}")
+    except Exception:
+        # Centering is an enhancement; never prevent a dialog from opening.
+        pass
+
+
+def add_dialog_header(parent, title: str, subtitle: str = ""):
+    """Add the branded, high-contrast header used by modern modal windows."""
+    header = ttk.Frame(parent, style="DialogHeader.TFrame")
+    header.pack(fill=X, padx=14, pady=(14, 0))
+    ttk.Label(header, text=title, style="DialogHeaderTitle.TLabel").pack(anchor=E, padx=16, pady=(11, 2))
+    if subtitle:
+        ttk.Label(header, text=subtitle, style="DialogHeaderSubtitle.TLabel",
+                  justify="right", wraplength=760).pack(anchor=E, padx=16, pady=(0, 11))
+    else:
+        ttk.Frame(header, height=7, style="DialogHeader.TFrame").pack(fill=X)
+    return header
+
+
 def _window_background() -> str:
     try:
         if core.setting('theme', 'light') == 'dark':
@@ -108,6 +160,12 @@ def _install_toplevel_background():
         original_init(self, *args, **kwargs)
         try:
             self.configure(background=_window_background())
+            # A slim brand accent is placed rather than packed, so it does not
+            # conflict with pack/grid layouts used by existing dialogs.
+            accent = Canvas(self, height=6, highlightthickness=0, bd=0,
+                            background=_dialog_accent_color())
+            accent.place(x=0, y=0, relwidth=1, height=6)
+            self._schoolpass_accent = accent
         except Exception:
             pass
 
@@ -126,7 +184,13 @@ def _install_toplevel_background():
                 except Exception:
                     pass
         if callable(original_geometry):
-            return original_geometry(self, *args)
+            result = original_geometry(self, *args)
+            try:
+                if args and isinstance(args[0], str) and re.fullmatch(r'\d+x\d+', args[0]):
+                    self.after_idle(lambda window=self: _center_toplevel(window))
+            except Exception:
+                pass
+            return result
         return None
 
     def screen_fit_minsize(self, width=None, height=None):
@@ -222,6 +286,18 @@ def make_style(root: Tk, primary: str | None = None, secondary: str | None = Non
     root.configure(background=bg)
     style.configure('.', font=(UI_FONT_FAMILY, 10), foreground=ink)
     style.configure('TFrame', background=bg)
+    # Modal windows use a layered palette instead of a blank white canvas.
+    style.configure('DialogHeader.TFrame', background=green, padding=(0, 2))
+    style.configure('DialogHeaderTitle.TLabel', background=green, foreground='#FFFFFF',
+                    font=(UI_FONT_FAMILY, 15, 'bold'), anchor='e')
+    style.configure('DialogHeaderSubtitle.TLabel', background=green, foreground='#E2EFE9',
+                    font=(UI_FONT_FAMILY, 9), anchor='e')
+    style.configure('DialogBody.TFrame', background=bg)
+    style.configure('DialogCard.TFrame', background=surface, padding=(14, 12), relief='flat')
+    style.configure('DialogPrompt.TLabel', background=surface, foreground=ink,
+                    font=(UI_FONT_FAMILY, 10, 'bold'), anchor='e')
+    style.configure('DialogHint.TLabel', background=surface, foreground=muted,
+                    font=(UI_FONT_FAMILY, 9), anchor='e')
     style.configure('Surface.TFrame', background=surface, relief='flat')
     style.configure('Sidebar.TFrame', background=green)
     style.configure('TLabel', background=bg, foreground=ink, font=(UI_FONT_FAMILY, 9), anchor='e')
@@ -592,20 +668,23 @@ def show_error(parent, title: str, exc: Exception):
 def ask_password(parent, title: str, prompt: str) -> str | None:
     dialog = Toplevel(parent)
     dialog.title(title)
-    dialog.geometry('430x190')
+    dialog.geometry('460x235')
     dialog.transient(parent)
     dialog.grab_set()
+    add_dialog_header(dialog, title, "أدخل كلمة المرور للمتابعة")
+    body = ttk.Frame(dialog, style='DialogCard.TFrame')
+    body.pack(fill=BOTH, expand=True, padx=16, pady=14)
+    ttk.Label(body, text=prompt, style='DialogPrompt.TLabel').pack(anchor=E, pady=(0, 9))
     result = {'value': None}
-    ttk.Label(dialog, text=prompt).pack(pady=(24, 8))
     v = StringVar()
-    ent = ttk.Entry(dialog, textvariable=v, show='●', width=32, justify='right')
-    ent.pack(pady=5)
+    ent = ttk.Entry(body, textvariable=v, show='●', width=36, justify='right')
+    ent.pack(fill=X, pady=5)
 
     def ok():
         result['value'] = v.get()
         dialog.destroy()
-    bar = ttk.Frame(dialog)
-    bar.pack(pady=12)
+    bar = ttk.Frame(body, style='DialogCard.TFrame')
+    bar.pack(fill=X, pady=(12, 0))
     ttk.Button(bar, text='متابعة', command=ok, style='Accent.TButton').pack(side=RIGHT, padx=5)
     ttk.Button(bar, text='إلغاء دون حفظ', command=dialog.destroy).pack(side=RIGHT, padx=5)
     ent.bind('<Return>', lambda _e: ok())
@@ -617,20 +696,23 @@ def ask_password(parent, title: str, prompt: str) -> str | None:
 def ask_text(parent, title: str, prompt: str) -> str | None:
     win = Toplevel(parent)
     win.title(title)
-    win.geometry('470x230')
+    win.geometry('500x255')
     win.transient(parent)
     win.grab_set()
-    ttk.Label(win, text=prompt).pack(pady=(20, 8))
+    add_dialog_header(win, title, "أكمل الحقل التالي ثم أكد العملية")
+    body = ttk.Frame(win, style='DialogCard.TFrame')
+    body.pack(fill=BOTH, expand=True, padx=16, pady=14)
+    ttk.Label(body, text=prompt, style='DialogPrompt.TLabel').pack(anchor=E, pady=(0, 9))
     value = StringVar()
-    ent = ttk.Entry(win, textvariable=value, justify='right', width=48)
-    ent.pack(padx=20, fill=X)
+    ent = ttk.Entry(body, textvariable=value, justify='right', width=48)
+    ent.pack(fill=X, pady=5)
     result = {'value': None}
 
     def ok():
         result['value'] = value.get()
         win.destroy()
-    bar = ttk.Frame(win)
-    bar.pack(pady=16)
+    bar = ttk.Frame(body, style='DialogCard.TFrame')
+    bar.pack(fill=X, pady=(12, 0))
     ttk.Button(bar, text='تأكيد', command=ok, style='Accent.TButton').pack(side=RIGHT, padx=4)
     ttk.Button(bar, text='إلغاء', command=win.destroy).pack(side=RIGHT, padx=4)
     ent.bind('<Return>', lambda _e: ok())
@@ -643,25 +725,31 @@ def show_recovery_code(parent, code: str):
     """Modal window that shows the one-time recovery code (copyable)."""
     win = Toplevel(parent)
     win.title('رمز استرداد حساب المدير')
-    win.geometry('560x330')
+    win.geometry('600x370')
     win.transient(parent)
     win.grab_set()
-    ttk.Label(win, text='رمز الاسترداد — يظهر مرة واحدة فقط', style='Title.TLabel').pack(pady=(18, 8))
-    ttk.Label(win, wraplength=500, justify='right',
+    add_dialog_header(win, 'رمز استرداد حساب المدير', 'احتفظ بهذا الرمز في مكان آمن؛ لا يظهر مرة أخرى بعد إغلاق هذه النافذة')
+    body = ttk.Frame(win, style='DialogCard.TFrame')
+    body.pack(fill=BOTH, expand=True, padx=16, pady=14)
+    ttk.Label(body, text='رمز الاسترداد — يظهر مرة واحدة فقط',
+              style='DialogPrompt.TLabel').pack(anchor=E, pady=(0, 7))
+    ttk.Label(body, wraplength=520, justify='right',
               text='إذا نسيت كلمة مرور المدير فهذا الرمز هو الوسيلة الوحيدة لاستعادة الدخول دون فقدان البيانات. '
-                   'اكتبه على ورقة واحتفظ بها في مكان آمن (مثل خزانة المدير)، ولا تحفظه في الحاسوب نفسه.').pack(pady=6)
-    ent = ttk.Entry(win, justify='center', font=('Consolas', 15), width=34)
+                   'اكتبه على ورقة واحتفظ بها في مكان آمن (مثل خزانة المدير)، ولا تحفظه في الحاسوب نفسه.',
+              style='DialogHint.TLabel').pack(fill=X, pady=6)
+    ent = ttk.Entry(body, justify='center', font=('Consolas', 15), width=34)
     ent.insert(0, code)
     ent.configure(state='readonly')
-    ent.pack(pady=14)
+    ent.pack(fill=X, pady=14)
 
     def copy():
         win.clipboard_clear()
         win.clipboard_append(code)
-    bar = ttk.Frame(win)
-    bar.pack(pady=10)
-    ttk.Button(bar, text='لقد دوّنته وحفظته', command=win.destroy, style='Accent.TButton').pack(side=RIGHT, padx=5)
-    ttk.Button(bar, text='نسخ', command=copy).pack(side=RIGHT, padx=5)
+    bar = ttk.Frame(body, style='DialogCard.TFrame')
+    bar.pack(fill=X, pady=(8, 0))
+    ttk.Button(bar, text='لقد دوّنته وحفظته', command=win.destroy,
+               style='Accent.TButton').pack(side=RIGHT, padx=5)
+    ttk.Button(bar, text='نسخ الرمز', command=copy, style='Gold.TButton').pack(side=RIGHT, padx=5)
     parent.wait_window(win)
 
 
@@ -673,10 +761,10 @@ class SetupDialog:
         win.geometry('520x390')
         win.transient(root)
         win.grab_set()
-        ttk.Label(win, text='مرحبًا بك في SchoolPass', style='Title.TLabel').pack(pady=(20, 5))
-        ttk.Label(win, text='أنشئ حساب المدير. لا توجد كلمة مرور افتراضية، ولا تُحفظ كلمة المرور كنص واضح.').pack(pady=(0, 14))
-        form = ttk.Frame(win)
-        form.pack(fill=X, padx=40)
+        add_dialog_header(win, 'مرحبًا بك في SchoolPass',
+                          'أنشئ حساب المدير الأول. لا توجد كلمة مرور افتراضية، وكلمة المرور لا تُحفظ كنص واضح.')
+        form = ttk.Frame(win, style='DialogCard.TFrame')
+        form.pack(fill=X, padx=18, pady=14)
         self.user = StringVar(value='')
         self.name = StringVar(value='')
         self.password = StringVar()
@@ -716,9 +804,10 @@ class RecoveryDialog:
         win.geometry('520x400')
         win.transient(parent)
         win.grab_set()
-        ttk.Label(win, text='استرداد كلمة مرور المدير', style='Title.TLabel').pack(pady=(18, 8))
-        form = ttk.Frame(win)
-        form.pack(fill=X, padx=36)
+        add_dialog_header(win, 'استرداد كلمة مرور المدير',
+                          'أدخل بيانات الحساب ورمز الاسترداد المسجل عند إعداد البرنامج')
+        form = ttk.Frame(win, style='DialogCard.TFrame')
+        form.pack(fill=X, padx=18, pady=14)
         vars_ = {k: StringVar() for k in ('user', 'code', 'pw', 'pw2')}
         for key, label, show in [('user', 'اسم دخول المدير', ''), ('code', 'رمز الاسترداد', ''),
                                  ('pw', 'كلمة المرور الجديدة', '●'), ('pw2', 'تأكيد كلمة المرور', '●')]:
@@ -753,10 +842,10 @@ class LoginDialog:
         win.transient(root)
         win.grab_set()
         win.protocol('WM_DELETE_WINDOW', win.destroy)
-        ttk.Label(win, text=f'SchoolPass {APP_VERSION}', style='Title.TLabel').pack(pady=(27, 3))
-        ttk.Label(win, text=setting('school_name', SCHOOL_NAME)).pack(pady=(0, 16))
-        form = ttk.Frame(win)
-        form.pack(fill=X, padx=55)
+        add_dialog_header(win, f'SchoolPass {APP_VERSION}',
+                          'نظام إدارة رخص الدخول والخروج — ' + setting('school_name', SCHOOL_NAME))
+        form = ttk.Frame(win, style='DialogCard.TFrame')
+        form.pack(fill=X, padx=18, pady=14)
         self.username = StringVar(value=prefill or setting('last_username', ''))
         self.password = StringVar()
         ttk.Label(form, text='اسم المستخدم').pack(anchor=E)
@@ -1537,7 +1626,7 @@ class SchoolPassApp:
         try:
             if not release:
                 messagebox.showinfo('البحث عن التحديثات',
-                    f'نسختك الحالية: {APP_VERSION}\\nلا يوجد إصدار مستقر من سلسلة 4.x منشور بعد.',
+                    f'نسختك الحالية: {APP_VERSION}\nلا يوجد إصدار مستقر من سلسلة 4.x منشور بعد.',
                     parent=self.root)
                 return
             tag = str(release.get('tag_name', '')).strip()
@@ -3101,68 +3190,99 @@ class SchoolPassApp:
 
 
     def manage_teachers(self):
-        """Admin-only local teacher register with Excel/CSV import and a blank template."""
+        """Admin-only local teacher register with a three-column Arabic Excel template."""
         if self.current_user['role'] != 'admin':
             messagebox.showwarning('صلاحيات محدودة', 'إدارة الأساتذة متاحة لمدير النظام فقط.', parent=self.root)
             return
         win = Toplevel(self.root)
         win.title('إدارة الأساتذة والمواد')
-        win.geometry('900x610')
+        win.geometry('980x660')
+        win.minsize(760, 520)
         win.transient(self.root)
-        ttk.Label(win, text='قائمة الأساتذة والمواد', style='Title.TLabel').pack(pady=(14, 4))
-        ttk.Label(win, text='يمكن استيراد ملف Excel أو CSV. الإضافة والتحديث لا يحذفان أسماء الأساتذة السابقة.',
-                  wraplength=820).pack(pady=4)
-        top = ttk.Frame(win)
-        top.pack(fill=X, padx=16, pady=9)
+        win.grab_set()
+        add_dialog_header(win, 'إدارة الأساتذة والمواد',
+                          'النموذج المعتمد للاستيراد: اللقب، الاسم، المادة — ويمكن أيضًا قراءة القالب القديم باسم الأستاذ والمادة')
+        body = ttk.Frame(win, style='DialogBody.TFrame')
+        body.pack(fill=BOTH, expand=True, padx=14, pady=(10, 14))
+
+        search_card = ttk.Frame(body, style='DialogCard.TFrame')
+        search_card.pack(fill=X, pady=(0, 10))
         search = StringVar()
-        ttk.Label(top, text='بحث:', anchor=E).pack(side=RIGHT, padx=(8, 4))
-        ent = ttk.Entry(top, textvariable=search, justify='right')
-        ent.pack(side=RIGHT, fill=X, expand=True, padx=4)
+        ttk.Label(search_card, text='ابحث باللقب أو الاسم أو المادة', style='DialogPrompt.TLabel').pack(side=RIGHT, padx=(0, 10))
+        ent = ttk.Entry(search_card, textvariable=search, justify='right')
+        ent.pack(side=RIGHT, fill=X, expand=True, padx=8, pady=3)
+        count_label = ttk.Label(search_card, text='عدد الأساتذة: 0', style='DialogHint.TLabel')
+        count_label.pack(side=LEFT, padx=8)
+
         cols = ('teacher_name', 'subject', 'active', 'imported_at')
-        tree = ttk.Treeview(win, columns=cols, show='headings')
-        for col, title, width in [('teacher_name', 'اسم الأستاذ', 300), ('subject', 'المادة', 220),
-                                  ('active', 'الحالة', 90), ('imported_at', 'آخر تحديث', 170)]:
+        table_card = ttk.Frame(body, style='DialogCard.TFrame')
+        table_card.pack(fill=BOTH, expand=True)
+        tree = ttk.Treeview(table_card, columns=cols, show='headings')
+        for col, title, width in [('teacher_name', 'اللقب والاسم', 330), ('subject', 'المادة', 230),
+                                  ('active', 'الحالة', 100), ('imported_at', 'آخر تحديث', 180)]:
             tree.heading(col, text=title)
             tree.column(col, width=width, anchor=E)
-        tree.pack(fill=BOTH, expand=True, padx=16, pady=7)
+        tree.pack(fill=BOTH, expand=True, padx=6, pady=6)
+        try:
+            tree.tag_configure('active', background='#E8F4ED')
+            tree.tag_configure('inactive', background='#FCECEC')
+        except Exception:
+            pass
 
         def refresh(*_):
             for item in tree.get_children():
                 tree.delete(item)
-            for row in core.get_teachers(search.get(), active_only=False):
+            rows = core.get_teachers(search.get(), active_only=False)
+            for row in rows:
+                active = bool(row['active'])
                 tree.insert('', END, iid=str(row['id']),
-                            values=(row['teacher_name'], row['subject'], 'نشط' if row['active'] else 'موقوف', row['imported_at']))
+                            values=(row['teacher_name'], row['subject'],
+                                    'نشط' if active else 'موقوف', row['imported_at']),
+                            tags=('active' if active else 'inactive',))
+            active_count = sum(1 for row in rows if row['active'])
+            count_label.configure(text=f'الإجمالي: {len(rows)}  |  النشط: {active_count}  |  الموقوف: {len(rows)-active_count}')
 
         def add_one():
             dialog = Toplevel(win)
             dialog.title('إضافة أستاذ')
-            dialog.geometry('430x230')
+            dialog.geometry('540x350')
             dialog.transient(win)
             dialog.grab_set()
-            name, subject = StringVar(), StringVar()
-            form = ttk.Frame(dialog)
-            form.pack(fill=BOTH, expand=True, padx=18, pady=15)
-            for variable, label in ((name, 'اسم الأستاذ'), (subject, 'المادة')):
-                row = ttk.Frame(form)
+            add_dialog_header(dialog, 'إضافة أستاذ جديد', 'أدخل اللقب والاسم والمادة كما ستظهر في التقارير')
+            form = ttk.Frame(dialog, style='DialogCard.TFrame')
+            form.pack(fill=BOTH, expand=True, padx=16, pady=14)
+            last_name, first_name, subject = StringVar(), StringVar(), StringVar()
+            for variable, label, hint in (
+                (last_name, 'اللقب', 'مثال: بن صالح'),
+                (first_name, 'الاسم', 'مثال: محمد'),
+                (subject, 'المادة', 'مثال: الرياضيات'),
+            ):
+                row = ttk.Frame(form, style='DialogCard.TFrame')
                 row.pack(fill=X, pady=7)
-                ttk.Label(row, text=label, width=13, anchor=E).pack(side=RIGHT, padx=4)
+                ttk.Label(row, text=f'{label}  —  {hint}', width=25, style='DialogPrompt.TLabel').pack(side=RIGHT, padx=5)
                 ttk.Entry(row, textvariable=variable, justify='right').pack(side=RIGHT, fill=X, expand=True)
             def save():
+                surname = ' '.join(last_name.get().split())
+                given = ' '.join(first_name.get().split())
+                discipline = ' '.join(subject.get().split())
+                if not surname or not given or not discipline:
+                    messagebox.showerror('بيانات ناقصة', 'اللقب والاسم والمادة حقول إلزامية.', parent=dialog)
+                    return
                 try:
-                    core.add_teacher_as(self.current_user['id'], name.get(), subject.get())
+                    core.add_teacher_as(self.current_user['id'], f'{surname} {given}', discipline)
                 except USER_ERRORS as exc:
                     show_error(dialog, 'تعذر حفظ الأستاذ', exc)
                     return
                 dialog.destroy()
                 refresh()
-            buttons = ttk.Frame(form)
-            buttons.pack(fill=X, pady=10)
-            ttk.Button(buttons, text='حفظ', command=save, style='Accent.TButton').pack(side=RIGHT, padx=4)
+            buttons = ttk.Frame(form, style='DialogCard.TFrame')
+            buttons.pack(fill=X, pady=(12, 0))
+            ttk.Button(buttons, text='حفظ الأستاذ', command=save, style='Accent.TButton').pack(side=RIGHT, padx=4)
             ttk.Button(buttons, text='إلغاء', command=dialog.destroy).pack(side=RIGHT, padx=4)
 
         def import_file():
             path = filedialog.askopenfilename(parent=win, title='استيراد قائمة الأساتذة',
-                filetypes=[('ملفات الأساتذة', '*.xlsx *.csv'), ('كل الملفات', '*.*')])
+                filetypes=[('ملفات Excel وCSV', '*.xlsx *.csv'), ('كل الملفات', '*.*')])
             if not path:
                 return
             try:
@@ -3177,14 +3297,15 @@ class SchoolPassApp:
 
         def save_template():
             path = filedialog.asksaveasfilename(parent=win, title='حفظ نموذج الأساتذة',
-                defaultextension='.csv', initialfile='قالب_قائمة_الأساتذة.csv',
-                filetypes=[('CSV', '*.csv')])
+                defaultextension='.xlsx', initialfile='قالب_قائمة_الأساتذة.xlsx',
+                filetypes=[('Excel Workbook', '*.xlsx'), ('CSV', '*.csv')])
             if not path:
                 return
             try:
                 core.write_teachers_template(path)
-                messagebox.showinfo('تم حفظ النموذج', f'حُفظ نموذج الاستيراد هنا:\\n{path}', parent=win)
-            except OSError as exc:
+                messagebox.showinfo('تم حفظ النموذج',
+                    f'حُفظ نموذج الاستيراد بثلاثة أعمدة (اللقب، الاسم، المادة):\n{path}', parent=win)
+            except (OSError, ImportError) as exc:
                 show_error(win, 'تعذر حفظ النموذج', exc)
 
         def toggle_selected():
@@ -3193,18 +3314,19 @@ class SchoolPassApp:
                 messagebox.showinfo('اختيار أستاذ', 'حدد أستاذًا أولًا.', parent=win)
                 return
             try:
-                current = next(r for r in core.get_teachers(search.get(), active_only=False) if str(r['id']) == selected[0])
+                current = next(r for r in core.get_teachers(search.get(), active_only=False)
+                               if str(r['id']) == selected[0])
                 core.set_teacher_active_as(self.current_user['id'], int(selected[0]), not bool(current['active']))
             except (USER_ERRORS + (StopIteration,)) as exc:
                 show_error(win, 'تعذر تغيير الحالة', exc)
                 return
             refresh()
 
-        buttons = ttk.Frame(win)
-        buttons.pack(fill=X, padx=16, pady=(0, 12))
+        buttons = ttk.Frame(body, style='DialogBody.TFrame')
+        buttons.pack(fill=X, pady=(10, 0))
         ttk.Button(buttons, text='إضافة أستاذ', command=add_one, style='Accent.TButton').pack(side=RIGHT, padx=4)
-        ttk.Button(buttons, text='استيراد Excel / CSV', command=import_file).pack(side=RIGHT, padx=4)
-        ttk.Button(buttons, text='تنزيل نموذج فارغ', command=save_template).pack(side=RIGHT, padx=4)
+        ttk.Button(buttons, text='استيراد Excel / CSV', command=import_file, style='Gold.TButton').pack(side=RIGHT, padx=4)
+        ttk.Button(buttons, text='تنزيل قالب Excel', command=save_template).pack(side=RIGHT, padx=4)
         ttk.Button(buttons, text='تفعيل / إيقاف المحدد', command=toggle_selected).pack(side=RIGHT, padx=4)
         search.trace_add('write', refresh)
         tree.bind('<Double-1>', lambda _e: toggle_selected())
