@@ -1,5 +1,5 @@
 #define MyAppName "SchoolPass"
-#define MyAppVersion "4.9.4"
+#define MyAppVersion "4.9.7"
 #define MyAppPublisher "SchoolPass"
 
 [Setup]
@@ -26,8 +26,8 @@ CloseApplications=yes
 RestartApplications=no
 Uninstallable=yes
 ChangesAssociations=no
-VersionInfoVersion=4.9.4.0
-VersionInfoProductVersion=4.9.4
+VersionInfoVersion=4.9.7.0
+VersionInfoProductVersion=4.9.7
 VersionInfoProductName=SchoolPass
 VersionInfoCompany=SchoolPass
 

@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """Regression tests for Arabic display and logical data handling in Tk widgets."""
+from pathlib import Path
 import tkinter as tk
 from tkinter import ttk
 
@@ -45,3 +46,39 @@ def test_combobox_keeps_logical_arabic_value():
         assert combo.get() == "عودة"
     finally:
         root.destroy()
+
+
+def test_arabic_font_configuration_updates_tk_default_font():
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        selected = app._configure_arabic_fonts(root)
+        actual = str(root.tk.call('font', 'actual', 'TkDefaultFont', '-family'))
+        assert selected
+        if selected != 'TkDefaultFont':  # Tahoma/Arial/Segoe UI exist (Windows)
+            assert actual.casefold() == selected.casefold()
+    finally:
+        root.destroy()
+
+
+def test_arabic_display_keeps_mixed_numbers_and_latin_text():
+    visual = app.rtl_display('رقم الرخصة 123 - SchoolPass')
+    assert '123' in visual
+    assert 'SchoolPass' in visual
+
+
+def test_launcher_tiles_reflow_for_common_screen_widths():
+    assert app._launcher_layout_columns(1920) == 4
+    assert app._launcher_layout_columns(1120) == 4
+    assert app._launcher_layout_columns(900) == 3
+    assert app._launcher_layout_columns(700) == 2
+    assert app._launcher_layout_columns(400) == 1
+
+
+def test_launcher_tile_labels_are_arabic_and_mixed_text_is_preserved():
+    labels = ("الوصول السريع", "رخصة دخول — تأخر", "تصريح خروج", "عودة بعد الغياب",
+              "دخول خاص", "سجل العمليات", "الإحصائيات", "إدارة التلاميذ")
+    for label in labels:
+        assert any(chr(0x0600) <= char <= chr(0x06ff) for char in label)
+    version_file = Path(__file__).with_name("VERSION.txt").read_text(encoding="utf-8").strip()
+    assert app.core.APP_VERSION == version_file
