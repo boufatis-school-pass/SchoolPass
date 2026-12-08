@@ -19,7 +19,7 @@ from datetime import datetime, date
 from pathlib import Path
 from tkinter import (
     Tk, Toplevel, StringVar, BooleanVar, messagebox, filedialog, colorchooser,
-    END, BOTH, LEFT, RIGHT, X, Y, E, Canvas, Listbox
+    END, BOTH, LEFT, RIGHT, X, Y, E, Canvas
 )
 from tkinter import ttk
 
@@ -1993,21 +1993,21 @@ class SchoolPassApp:
                   style='Subtitle.TLabel').pack(anchor=E, padx=18, pady=(16, 8))
         body = ttk.Frame(win)
         body.pack(fill=BOTH, expand=True, padx=16, pady=8)
-        listing = Listbox(body, activestyle='none', font=(UI_FONT_FAMILY, 11), height=14,
-                          selectmode='browse', justify='right')
+        listing = ttk.Treeview(body, columns=('card',), show='tree', height=14, selectmode='browse')
         listing.pack(side=RIGHT, fill=BOTH, expand=True, padx=(8, 0))
         buttons = ttk.Frame(body)
         buttons.pack(side=LEFT, fill=Y)
         def selected():
-            value = listing.curselection()
-            return value[0] if value else None
+            value = listing.selection()
+            return int(value[0]) if value else None
         def render(index=0):
-            listing.delete(0, END)
-            for key in keys:
+            for child in listing.get_children(''):
+                listing.delete(child)
+            for position, key in enumerate(keys):
                 marker = '✓' if key not in prefs['hidden'] else '—'
-                listing.insert(END, marker + '   ' + prefs['labels'].get(key, key))
+                listing.insert('', END, iid=str(position), text=marker + '   ' + prefs['labels'].get(key, key))
             if keys:
-                listing.selection_set(max(0, min(index, len(keys)-1)))
+                listing.selection_set(str(max(0, min(index, len(keys)-1))))
         def move(delta):
             index = selected()
             if index is None:
