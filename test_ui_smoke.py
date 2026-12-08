@@ -166,6 +166,11 @@ class TestGuiSmoke(unittest.TestCase):
     def test_admin_and_supervisor_main_windows_and_every_button(self):
         for uid in (self.admin, self.sup):
             a = self.make_app(uid)
+            if uid == self.admin:
+                self.assertTrue(hasattr(a, "customize_button"), "يجب أن يظهر زر إدارة تصميم لوحة القيادة للمدير")
+                self.assertEqual(a.customize_button.kw.get("text"), "⚙  إدارة تصميم لوحة القيادة")
+            else:
+                self.assertFalse(hasattr(a, "customize_button"), "لا تظهر أدوات تخصيص المدير للمشرف")
             with mock.patch.object(self.app, "ask_text", return_value="سبب تجريبي"), mock.patch.object(self.app, "ask_password", return_value="NewPassword456!"):
                 self.press_all(f"main uid={uid}")
             a.refresh_records(); a.check_inactivity()
