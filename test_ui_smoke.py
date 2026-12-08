@@ -218,7 +218,9 @@ class TestGuiSmoke(unittest.TestCase):
             for rid in (p["id"], late["id"]):
                 COMMANDS.clear(); a.show_record(rid, offer_print=True); self.press_all(f"detail {rid}")
         COMMANDS.clear(); a.show_record(late["id"]); a.show_record(p["id"])    # now cancelled / returned or cancelled
-        a.tree._sel = (str(p["id"]),); a.open_selected_record(); a.reprint_selected()
+        # The command-center home no longer embeds the old recent-records table.
+        self.assertFalse(hasattr(a, 'tree'))
+        a.show_record(late["id"])
         self.assertEqual(core.record_by_id(late["id"])["status"], "cancelled")
 
     def test_students_logs_stats_users_settings_audit_backup_restore_windows(self):
@@ -301,12 +303,14 @@ class TestGuiSmoke(unittest.TestCase):
     def test_dashboard_reflows_for_small_and_large_windows(self):
         app = self.make_app(self.admin)
         app._adapt_dashboard_layout(520)
-        self.assertEqual(app._dashboard_layout, 'stacked')
         self.assertEqual(app.maximize_button.kw.get('text'), self.app.rtl_display('□ تكبير'))
         app._adapt_dashboard_layout(1200)
-        self.assertEqual(app._dashboard_layout, 'side_by_side')
         self.assertEqual(app.maximize_button.kw.get('text'), self.app.rtl_display('□ استعادة / تكبير'))
         self.assertEqual(app.update_button.kw.get('text'), self.app.rtl_display('بحث عن تحديثات'))
+        self.assertTrue(hasattr(app, 'customize_button'))
+        self.assertEqual(len(app.kpi_cards), 6)
+        self.assertFalse(hasattr(app, 'dashboard_chart'))
+        self.assertFalse(hasattr(app, 'tree'))
 
     def test_session_helpers(self):
         self.assertTrue(self.app._single_instance())
