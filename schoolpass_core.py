@@ -847,31 +847,44 @@ def import_students(path: str, user_id, deactivate_missing: bool = False) -> Imp
 
 # ----------------------------------------------------------------------------- teachers
 def _teacher_rows_from_matrix(rows: list[list[str]]) -> list[dict]:
-    """Read teacher name/subject columns from a CSV/XLSX matrix using Arabic or English headers."""
-    name_headers = {"اسم الأستاذ", "اسم الاستاذ", "الأستاذ", "الاستاذ", "اسم المعلم", "teacher", "teacher name", "name"}
+    """Read the new surname/first-name/subject template and legacy full-name files."""
+    last_headers = {"اللقب", "اللقب العائلي", "اسم العائلة", "last name", "surname", "family name"}
+    first_headers = {"الاسم", "الاسم الشخصي", "الاسم الأول", "first name", "given name", "prenom"}
+    full_name_headers = {"اسم الأستاذ", "اسم الاستاذ", "الأستاذ", "الاستاذ", "اسم المعلم",
+                         "teacher", "teacher name", "name", "full name"}
     subject_headers = {"المادة", "المادة الدراسية", "التخصص", "subject", "discipline"}
     for header_row, row in enumerate(rows):
         headers = [_norm_header(v).strip().casefold() for v in row]
-        name_idx = next((i for i, h in enumerate(headers) if h in name_headers or any(x in h for x in ("اسم الأستاذ", "اسم الاستاذ", "teacher name"))), None)
-        subject_idx = next((i for i, h in enumerate(headers) if h in subject_headers or "المادة" in h or "subject" in h), None)
-        if name_idx is None or subject_idx is None:
+        last_idx = next((i for i, h in enumerate(headers) if h in last_headers), None)
+        first_idx = next((i for i, h in enumerate(headers) if h in first_headers), None)
+        full_idx = next((i for i, h in enumerate(headers)
+                         if h in full_name_headers or any(x in h for x in ("اسم الأستاذ", "اسم الاستاذ", "teacher name"))), None)
+        subject_idx = next((i for i, h in enumerate(headers)
+                            if h in subject_headers or "المادة" in h or "subject" in h), None)
+        has_split_name = last_idx is not None and first_idx is not None
+        if subject_idx is None or (not has_split_name and full_idx is None):
             continue
         result, seen = [], set()
         for data_row in rows[header_row + 1:]:
             cells = list(data_row) + [""] * max(0, len(headers) - len(data_row))
-            name = " ".join(str(cells[name_idx] or "").replace("\u200f", "").split()).strip()
-            subject = " ".join(str(cells[subject_idx] or "").replace("\u200f", "").split()).strip()
+            clean = lambda value: " ".join(str(value or "").replace("\u200f", "").replace("\u200e", "").split()).strip()
+            if has_split_name:
+                last_name = clean(cells[last_idx])
+                first_name = clean(cells[first_idx])
+                name = " ".join(part for part in (last_name, first_name) if part)
+            else:
+                name = clean(cells[full_idx])
+            subject = clean(cells[subject_idx])
             if not name or not subject:
                 continue
             if len(name) > 100 or len(subject) > 80:
-                raise ValueError("اسم الأستاذ يجب ألا يتجاوز 100 حرف والمادة 80 حرفًا.")
+                raise ValueError("اللقب والاسم مجتمعين يجب ألا يتجاوزا 100 حرف والمادة 80 حرفًا.")
             key = (name.casefold(), subject.casefold())
             if key not in seen:
                 result.append({"teacher_name": name, "subject": subject})
                 seen.add(key)
         return result
-    raise ValueError("لم أجد عمودي «اسم الأستاذ» و«المادة» في الملف.")
-
+    raise ValueError("لم أجد أعمدة «اللقب» و«الاسم» و«المادة»، أو قالب الاسم الكامل القديم مع «المادة».")
 
 def read_teachers_file(path: str) -> list[dict]:
     """Read a teachers CSV/XLSX file without modifying the live database."""
@@ -976,12 +989,31 @@ def set_teacher_active_as(actor, teacher_id: int, active: bool) -> None:
 
 
 def write_teachers_template(path: str) -> Path:
+    """Create a clean three-column Arabic Excel template (or compatible CSV template)."""
     out = Path(path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    with out.open("w", encoding="utf-8-sig", newline="") as handle:
-        csv.writer(handle).writerow(["اسم الأستاذ", "المادة"])
+    headers = ["اللقب", "الاسم", "المادة"]
+    if out.suffix.lower() == ".xlsx":
+        from openpyxl import Workbook
+        from openpyxl.styles import Alignment, Font, PatternFill
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = "قائمة الأساتذة"
+        sheet.append(headers)
+        for cell in sheet[1]:
+            cell.font = Font(name="Tahoma", bold=True, color="FFFFFF")
+            cell.fill = PatternFill("solid", fgColor="185A8D")
+            cell.alignment = Alignment(horizontal="right", vertical="center")
+        for column, width in (("A", 24), ("B", 24), ("C", 28)):
+            sheet.column_dimensions[column].width = width
+        sheet.row_dimensions[1].height = 26
+        sheet.freeze_panes = "A2"
+        sheet.auto_filter.ref = "A1:C1"
+        workbook.save(out)
+    else:
+        with out.open("w", encoding="utf-8-sig", newline="") as handle:
+            csv.writer(handle).writerow(headers)
     return out
-
 
 def student_name(row) -> str:
     return (str(row["last_name"]) + " " + str(row["first_name"])).strip()
