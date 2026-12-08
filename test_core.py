@@ -759,19 +759,42 @@ class TestStaticQr(Base):
 
 
 class TestTeacherManagement(Base):
-    def test_teacher_csv_import_and_blank_template(self):
+    def test_teacher_three_column_import_template_and_legacy_compatibility(self):
         source = self.tmp / "teachers.csv"
         with source.open("w", encoding="utf-8-sig", newline="") as handle:
             writer = csv.writer(handle)
-            writer.writerows([["اسم الأستاذ", "المادة"],
-                              ["أستاذ تجريبي", "الرياضيات"],
-                              ["أستاذة تجريبية", "العلوم"]])
+            writer.writerows([["اللقب", "الاسم", "المادة"],
+                              ["بن صالح", "محمد", "الرياضيات"],
+                              ["قاسمي", "فاطمة", "العلوم"]])
         imported = core.import_teachers(str(source), self.admin)
         self.assertEqual(imported["inserted"], 2)
-        self.assertEqual(len(core.get_teachers()), 2)
-        template = self.tmp / "teacher_template.csv"
+        names = {row["teacher_name"] for row in core.get_teachers()}
+        self.assertIn("بن صالح محمد", names)
+        self.assertIn("قاسمي فاطمة", names)
+
+        # The old two-column format remains valid for lists already prepared by the school.
+        legacy = self.tmp / "teachers_legacy.csv"
+        with legacy.open("w", encoding="utf-8-sig", newline="") as handle:
+            writer = csv.writer(handle)
+            writer.writerows([["اسم الأستاذ", "المادة"], ["أستاذ قديم", "التاريخ"]])
+        parsed_legacy = core.read_teachers_file(str(legacy))
+        self.assertEqual(parsed_legacy, [{"teacher_name": "أستاذ قديم", "subject": "التاريخ"}])
+
+        template = self.tmp / "teacher_template.xlsx"
         core.write_teachers_template(str(template))
         self.assertEqual(core.read_teachers_file(str(template)), [])
+        from openpyxl import load_workbook
+        workbook = load_workbook(template, read_only=True, data_only=True)
+        try:
+            self.assertEqual(tuple(next(workbook.active.iter_rows(values_only=True))),
+                             ("اللقب", "الاسم", "المادة"))
+        finally:
+            workbook.close()
+
+        csv_template = self.tmp / "teacher_template.csv"
+        core.write_teachers_template(str(csv_template))
+        with csv_template.open("r", encoding="utf-8-sig", newline="") as handle:
+            self.assertEqual(next(csv.reader(handle)), ["اللقب", "الاسم", "المادة"])
 
     def test_legacy_teacher_table_is_repaired_without_losing_rows(self):
         with core.db_connect() as conn:
