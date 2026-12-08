@@ -2105,10 +2105,8 @@ class SchoolPassApp:
                 self.main_scroll.set_canvas_background(surface_background)
             if hasattr(self, 'sidebar_scroll'):
                 self.sidebar_scroll.set_canvas_background('#17211E' if selected == 'dark' else core.get_theme_colors()[0])
-            # Canvas/text widgets do not inherit ttk styles; update the live dashboard.
-            if hasattr(self, 'dashboard_chart'):
-                self.dashboard_chart.configure(background='#22312C' if selected == 'dark' else '#FFFFFF')
-            self.refresh_dashboard_chart()
+            if hasattr(self, 'launcher_tiles'):
+                self._rebuild_dashboard_view()
             if hasattr(self, 'theme_button'):
                 self.theme_button.configure(text='☀  الوضع النهاري' if selected == 'dark' else '☾  الوضع الليلي')
             self.root.update_idletasks()
@@ -2140,24 +2138,8 @@ class SchoolPassApp:
             self.update_button.configure(text='تحديثات' if compact else 'بحث عن تحديثات')
             self.theme_button.configure(text=('☀ نهاري' if compact else '☀ الوضع النهاري') if core.setting('theme', 'light') == 'dark'
                                         else ('☾ ليلي' if compact else '☾ الوضع الليلي'))
-        for button, full, short in getattr(self, 'dashboard_action_buttons', []):
-            button.configure(text=short if compact else full)
-        for button, full, short in getattr(self, 'record_action_buttons', []):
-            button.configure(text=short if compact else full)
-        if not hasattr(self, 'chart_panel') or not hasattr(self, 'alert_panel'):
-            return
-        layout = 'stacked' if compact else 'side_by_side'
-        if getattr(self, '_dashboard_layout', None) == layout:
-            return
-        self._dashboard_layout = layout
-        if compact:
-            self.chart_panel.pack_configure(side='top', fill=X, expand=True, padx=(0, 0), pady=(0, 5))
-            self.alert_panel.pack_configure(side='top', fill=X, expand=False, padx=(0, 0), pady=(0, 0))
-            self.dashboard_chart.configure(height=125)
-        else:
-            self.chart_panel.pack_configure(side=LEFT, fill=BOTH, expand=True, padx=(0, 5), pady=0)
-            self.alert_panel.pack_configure(side=RIGHT, fill=Y, expand=False, padx=(5, 0), pady=0)
-            self.dashboard_chart.configure(height=145)
+        if hasattr(self, 'customize_button'):
+            self.customize_button.configure(text='تخصيص' if compact else 'تخصيص لوحة القيادة')
 
     def _sort_main_tree(self, column):
         data = [(self.tree.set(item, column), item) for item in self.tree.get_children('')]
@@ -2218,6 +2200,7 @@ class SchoolPassApp:
             legend_x -= 92
 
     def refresh_dashboard(self):
+        """Refresh only the live KPI cards and the compact operational status line."""
         metrics = core.dashboard_metrics()
         today = metrics['today']
         values = {
@@ -2228,25 +2211,16 @@ class SchoolPassApp:
             'absence': today['absence_students'],
             'open': metrics['open_exits'],
         }
-        if hasattr(self, 'card_values'):
-            for key, value in values.items():
-                self.card_values[key].configure(text=str(value))
-        if hasattr(self, 'dashboard_period_summary'):
-            self.dashboard_period_summary.set(
-                f"آخر 7 أيام: {metrics['week']['students']} تلميذًا / {metrics['week']['permits']} رخصة — اضغط لعرض التفاصيل")
-            self.dashboard_month_summary.set(
-                f"من بداية الشهر: {metrics['month']['students']} تلميذًا / {metrics['month']['permits']} رخصة — اضغط لعرض التفاصيل")
-        if hasattr(self, 'alert_summary'):
-            if metrics['open_exits']:
-                self.alert_summary.set(f"هناك {metrics['open_exits']} تلميذًا خرجوا ولم تُسجل عودتهم بعد. راجع القائمة وأغلق الحالات عند عودتهم.")
-                self.alert_label.configure(style='Alert.TLabel')
-            else:
-                self.alert_summary.set('لا توجد تصاريح خروج مفتوحة حاليًا.')
-                self.alert_label.configure(style='Good.TLabel')
+        for key, value in values.items():
+            widget = getattr(self, 'card_values', {}).get(key)
+            if widget is not None:
+                widget.configure(text=str(value))
         if hasattr(self, 'status_text'):
-            self.status_text.set(self.base_status +
-                f"  |  دخول اليوم: {today['entry_students']} تلميذًا  |  تأخر: {today['late_students']}  |  خروج: {today['exit_students']}  |  خروج مفتوح: {metrics['open_exits']}")
-        self.refresh_dashboard_chart()
+            self.status_text.set(
+                self.base_status +
+                f"  |  دخول اليوم: {today['entry_students']}  |  تأخر: {today['late_students']}" +
+                f"  |  خروج: {today['exit_students']}  |  حالات خروج مفتوحة: {metrics['open_exits']}"
+            )
 
     def open_dashboard_details(self, key: str):
         try:
