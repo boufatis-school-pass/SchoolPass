@@ -3259,7 +3259,7 @@ class SchoolPassApp:
             ):
                 row = ttk.Frame(form, style='DialogCard.TFrame')
                 row.pack(fill=X, pady=7)
-                ttk.Label(row, text=label, width=12, style='DialogPrompt.TLabel').pack(side=RIGHT, padx=5)
+                ttk.Label(row, text=f'{label}  —  {hint}', width=25, style='DialogPrompt.TLabel').pack(side=RIGHT, padx=5)
                 ttk.Entry(row, textvariable=variable, justify='right').pack(side=RIGHT, fill=X, expand=True)
             def save():
                 surname = ' '.join(last_name.get().split())
