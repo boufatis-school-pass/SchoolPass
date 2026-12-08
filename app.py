@@ -49,7 +49,7 @@ def _center_toplevel(win) -> None:
         width, height = int(win.winfo_width()), int(win.winfo_height())
         if width <= 1 or height <= 1:
             geometry = str(win.geometry() or "")
-            match = re.match(r"^(\\d+)x(\\d+)", geometry)
+            match = re.match(r"^(\d+)x(\d+)", geometry)
             if match:
                 width, height = int(match.group(1)), int(match.group(2))
         screen_w = int(win.winfo_screenwidth() or 1366)
@@ -186,7 +186,7 @@ def _install_toplevel_background():
         if callable(original_geometry):
             result = original_geometry(self, *args)
             try:
-                if args and isinstance(args[0], str) and re.fullmatch(r'\\d+x\\d+', args[0]):
+                if args and isinstance(args[0], str) and re.fullmatch(r'\d+x\d+', args[0]):
                     self.after_idle(lambda window=self: _center_toplevel(window))
             except Exception:
                 pass
@@ -1626,7 +1626,7 @@ class SchoolPassApp:
         try:
             if not release:
                 messagebox.showinfo('البحث عن التحديثات',
-                    f'نسختك الحالية: {APP_VERSION}\\nلا يوجد إصدار مستقر من سلسلة 4.x منشور بعد.',
+                    f'نسختك الحالية: {APP_VERSION}\nلا يوجد إصدار مستقر من سلسلة 4.x منشور بعد.',
                     parent=self.root)
                 return
             tag = str(release.get('tag_name', '')).strip()
@@ -3291,7 +3291,7 @@ class SchoolPassApp:
                 show_error(win, 'تعذر استيراد الأساتذة', exc)
                 return
             messagebox.showinfo('اكتمل الاستيراد',
-                f"أساتذة جدد: {result['inserted']}\\nموجودون أو محدّثون: {result['updated']}\\nالإجمالي في الملف: {result['total']}",
+                f"أساتذة جدد: {result['inserted']}\nموجودون أو محدّثون: {result['updated']}\nالإجمالي في الملف: {result['total']}",
                 parent=win)
             refresh()
 
@@ -3304,7 +3304,7 @@ class SchoolPassApp:
             try:
                 core.write_teachers_template(path)
                 messagebox.showinfo('تم حفظ النموذج',
-                    f'حُفظ نموذج الاستيراد بثلاثة أعمدة (اللقب، الاسم، المادة):\\n{path}', parent=win)
+                    f'حُفظ نموذج الاستيراد بثلاثة أعمدة (اللقب، الاسم، المادة):\n{path}', parent=win)
             except (OSError, ImportError) as exc:
                 show_error(win, 'تعذر حفظ النموذج', exc)
 
