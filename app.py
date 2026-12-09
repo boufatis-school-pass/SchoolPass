@@ -1743,6 +1743,7 @@ class SchoolPassApp:
         """Refresh local and configured external backups hourly during a long session."""
         if not self.root.winfo_exists():
             return
+        self._critical_operation = True
         try:
             core.automatic_backup_if_due(self.current_user['id'])
             error = core.setting('external_backup_last_error', '')
@@ -1754,6 +1755,9 @@ class SchoolPassApp:
                     log.write(f"\n[{now_iso()}] PERIODIC BACKUP ERROR: {exc}\n")
             except OSError:
                 pass
+        finally:
+            self._critical_operation = False
+            self.last_activity = time.time()
         self.root.after(60 * 60 * 1000, self.periodic_backup)
 
     def touch(self, _event=None):
@@ -3578,11 +3582,15 @@ class SchoolPassApp:
                                    'يُنشأ تلقائيًا ملف أمان من البيانات الحالية قبل الاستبدال، ثم يُغلق البرنامج لتسجيل الدخول من جديد.\n\nهل تريد المتابعة؟',
                                    icon='warning', parent=self.root):
             return
+        self._critical_operation = True
         try:
             previous = core.restore_database(source, self.current_user['id'])
         except Exception as exc:  # noqa: BLE001 - shown to the user; data is rolled back by the core
             messagebox.showerror('تعذرت الاستعادة', f'لم تكتمل الاستعادة وبقيت البيانات الحالية كما هي.\n\n{exc}', parent=self.root)
             return
+        finally:
+            self._critical_operation = False
+            self.last_activity = time.time()
         messagebox.showinfo('تمت الاستعادة', f'تمت استعادة قاعدة البيانات.\nحُفظت البيانات السابقة هنا:\n{previous}\n\n'
                             'سيُغلق التطبيق الآن؛ افتحه وسجّل الدخول بحسابات النسخة المستعادة.', parent=self.root)
         self.root.destroy()
