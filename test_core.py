@@ -217,6 +217,29 @@ class TestSecurityAndPermissions(Base):
         self.assertIn("15", str(cm.exception))
 
 
+    def test_login_lockout_uses_progressive_30_60_120_second_delays(self):
+        self.assertEqual(core.login_lock_delay_seconds(0), 0)
+        self.assertEqual(core.login_lock_delay_seconds(4), 0)
+        self.assertEqual(core.login_lock_delay_seconds(5), 30)
+        self.assertEqual(core.login_lock_delay_seconds(6), 60)
+        self.assertEqual(core.login_lock_delay_seconds(7), 120)
+        self.assertEqual(core.login_lock_delay_seconds(20), 120)
+
+    def test_idle_lock_preferences_are_validated_and_audited_without_schema_change(self):
+        before = core.setting("schema_version")
+        core.save_preferences_as(self.admin, "ثانوية تجريبية", "#185A8D", "#F2F5F9",
+                                 3, "", True, True, 10)
+        self.assertEqual(core.setting("auto_lock_enabled"), "1")
+        self.assertEqual(core.setting("auto_lock_minutes"), "10")
+        self.assertEqual(core.setting("schema_version"), before)
+        with core.db_connect() as conn:
+            actions = [row[0] for row in conn.execute(
+                "SELECT action FROM audit_logs WHERE target_id IN ('auto_lock_enabled','auto_lock_minutes')")]
+        self.assertGreaterEqual(len(actions), 2)
+        with self.assertRaises(ValueError):
+            core.save_preferences_as(self.admin, "ثانوية تجريبية", "#185A8D", "#F2F5F9",
+                                     3, "", True, True, 0)
+
 class TestDatabaseIntegrity(Base):
     def test_records_cannot_be_deleted_or_rewritten_even_with_raw_sql(self):
         r = core.create_late_slip(self.s1, self.sup, "حافلة")
