@@ -225,6 +225,15 @@ class TestSecurityAndPermissions(Base):
         self.assertEqual(core.login_lock_delay_seconds(7), 120)
         self.assertEqual(core.login_lock_delay_seconds(20), 120)
 
+    def test_idle_lock_timeout_defaults_clamps_and_can_be_disabled(self):
+        self.assertEqual(core.idle_lock_timeout_seconds(), 600)
+        core.set_setting("auto_lock_minutes", "999")
+        self.assertEqual(core.idle_lock_timeout_seconds(), 7200)
+        core.set_setting("auto_lock_minutes", "invalid")
+        self.assertEqual(core.idle_lock_timeout_seconds(), 600)
+        core.set_setting("auto_lock_enabled", "0")
+        self.assertIsNone(core.idle_lock_timeout_seconds())
+
     def test_idle_lock_preferences_are_validated_and_audited_without_schema_change(self):
         before = core.setting("schema_version")
         core.save_preferences_as(self.admin, "ثانوية تجريبية", "#185A8D", "#F2F5F9",
