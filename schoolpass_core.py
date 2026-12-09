@@ -427,6 +427,17 @@ def set_setting(key: str, value: str) -> None:
                      "ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value", (key, value))
 
 
+def idle_lock_timeout_seconds() -> int | None:
+    """Return the configured idle timeout in seconds, or None when the feature is disabled."""
+    if setting("auto_lock_enabled", "1") != "1":
+        return None
+    try:
+        minutes = int(setting("auto_lock_minutes", "10"))
+    except (TypeError, ValueError):
+        minutes = 10
+    return max(1, min(120, minutes)) * 60
+
+
 def audit(user_id: int | None, action: str, target_type: str = "", target_id="", description: str = "") -> None:
     with db_connect() as conn:
         conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
