@@ -523,6 +523,14 @@ def set_user_active_as(actor, target_id: int, active: bool) -> None:
     audit(admin["id"], "تغيير حالة حساب", "user", target["id"], "نشط" if active else "موقوف")
 
 
+def login_lock_delay_seconds(failed_count: int) -> int:
+    """Progressive account lockout after five consecutive failures: 30, 60, then 120 seconds."""
+    failures = max(0, int(failed_count))
+    if failures < 5:
+        return 0
+    return min(120, 30 * (2 ** min(failures - 5, 2)))
+
+
 def authenticate(username: str, password: str) -> tuple[sqlite3.Row | None, str]:
     note = None  # (user_id, action, description) written after the transaction closes
     result: tuple[sqlite3.Row | None, str]
@@ -532,18 +540,23 @@ def authenticate(username: str, password: str) -> tuple[sqlite3.Row | None, str]
             return None, "اسم المستخدم أو كلمة المرور غير صحيحة."
         if not user["active"]:
             return None, "هذا الحساب موقوف. راجع مدير النظام."
-        if user["lock_until"] > time.time():
-            remaining = int(user["lock_until"] - time.time())
-            return None, f"الحساب مقفل مؤقتًا بسبب محاولات الدخول الفاشلة. حاول بعد {max(1, remaining // 60 + 1)} دقيقة."
+        now = time.time()
+        if user["lock_until"] > now:
+            remaining = max(1, int(user["lock_until"] - now + 0.999))
+            return None, f"الحساب مقفل مؤقتًا بسبب محاولات الدخول الفاشلة. حاول بعد {remaining} ثانية."
         if verify_password(password, user["salt"], user["password_hash"]):
             conn.execute("UPDATE users SET failed_count=0,lock_until=0 WHERE id=?", (user["id"],))
             return user, ""
         failed = int(user["failed_count"]) + 1
-        lock_until = time.time() + 300 if failed >= 5 else 0
+        delay = login_lock_delay_seconds(failed)
+        lock_until = now + delay if delay else 0
         conn.execute("UPDATE users SET failed_count=?,lock_until=? WHERE id=?", (failed, lock_until, user["id"]))
-        note = (user["id"], "فشل تسجيل الدخول", f"المحاولة {failed}" + ("؛ قُفل الحساب 5 دقائق" if failed >= 5 else ""))
-        result = (None, "تجاوزت عدد محاولات الدخول المسموح. تم قفل الحساب لمدة 5 دقائق." if failed >= 5
-                  else f"اسم المستخدم أو كلمة المرور غير صحيحة. المحاولة {failed} من 5.")
+        note = (user["id"], "فشل تسجيل الدخول",
+                f"المحاولة {failed}" + (f"؛ قُفل الحساب {delay} ثانية" if delay else ""))
+        if delay:
+            result = (None, f"تجاوزت عدد محاولات الدخول المسموح. تم قفل الحساب لمدة {delay} ثانية.")
+        else:
+            result = (None, f"اسم المستخدم أو كلمة المرور غير صحيحة. المحاولة {failed} من 5.")
     if note:
         audit(note[0], note[1], "user", note[0], note[2])
     return result
@@ -2170,7 +2183,8 @@ def set_print_mode_as(actor, mode: str) -> None:
 
 def save_preferences_as(actor, school_name: str, primary: str, secondary: str,
                         late_alert_threshold: int = 3, external_backup_path: str = "",
-                        rtl_shaping_enabled: bool = True) -> None:
+                        rtl_shaping_enabled: bool = True, auto_lock_enabled: bool = True,
+                        auto_lock_minutes: int = 10) -> None:
     """Validate and save all administrator preferences atomically, with one audit event per setting."""
     admin = require_admin(actor)
     school_name = str(school_name or "").strip()
@@ -2186,6 +2200,12 @@ def save_preferences_as(actor, school_name: str, primary: str, secondary: str,
         raise ValueError("حد تنبيه التأخر يجب أن يكون عددًا صحيحًا من 2 إلى 20.") from exc
     if not 2 <= late_alert_threshold <= 20:
         raise ValueError("حد تنبيه التأخر يجب أن يكون بين 2 و20 مرة شهريًا.")
+    try:
+        auto_lock_minutes = int(auto_lock_minutes)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("مدة القفل التلقائي يجب أن تكون عددًا صحيحًا من 1 إلى 120 دقيقة.") from exc
+    if not 1 <= auto_lock_minutes <= 120:
+        raise ValueError("مدة القفل التلقائي يجب أن تكون بين دقيقة واحدة و120 دقيقة.")
     external_backup_path = str(external_backup_path or "").strip()
     if external_backup_path:
         backup_dir = Path(external_backup_path).expanduser()
@@ -2207,6 +2227,8 @@ def save_preferences_as(actor, school_name: str, primary: str, secondary: str,
         "late_alert_threshold": str(late_alert_threshold),
         "external_backup_path": external_backup_path,
         "rtl_shaping": "1" if rtl_shaping_enabled else "0",
+        "auto_lock_enabled": "1" if auto_lock_enabled else "0",
+        "auto_lock_minutes": str(auto_lock_minutes),
     }
     labels = {
         "school_name": ("تغيير اسم المؤسسة", "اسم المؤسسة"),
@@ -2216,6 +2238,8 @@ def save_preferences_as(actor, school_name: str, primary: str, secondary: str,
         "late_alert_threshold": ("تغيير حد إنذار التأخر", "مرات التأخر شهريًا"),
         "external_backup_path": ("تغيير مسار النسخ الخارجي", "مسار النسخ الخارجي"),
         "rtl_shaping": ("تغيير عرض العربية", "تشكيل النصوص العربية"),
+        "auto_lock_enabled": ("تغيير القفل التلقائي", "تفعيل القفل التلقائي"),
+        "auto_lock_minutes": ("تغيير القفل التلقائي", "مدة الخمول بالدقائق"),
     }
     with db_connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
