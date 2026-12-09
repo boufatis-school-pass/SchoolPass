@@ -217,6 +217,31 @@ class TestSecurityAndPermissions(Base):
         self.assertIn("15", str(cm.exception))
 
 
+    def test_authenticate_persists_progressive_lockout_deadlines(self):
+        for index in range(5):
+            user, _message = core.authenticate("sup1", f"wrong-{index}")
+            self.assertIsNone(user)
+        with core.db_connect() as conn:
+            first_deadline = conn.execute("SELECT lock_until FROM users WHERE username='sup1'").fetchone()[0]
+        self.assertGreaterEqual(first_deadline - core.time.time(), 29)
+        self.assertLessEqual(first_deadline - core.time.time(), 30)
+        with core.db_connect() as conn:
+            conn.execute("UPDATE users SET lock_until=0 WHERE username='sup1'")
+        user, _message = core.authenticate("sup1", "wrong-sixth")
+        self.assertIsNone(user)
+        with core.db_connect() as conn:
+            second_deadline = conn.execute("SELECT lock_until FROM users WHERE username='sup1'").fetchone()[0]
+        self.assertGreaterEqual(second_deadline - core.time.time(), 59)
+        self.assertLessEqual(second_deadline - core.time.time(), 60)
+        with core.db_connect() as conn:
+            conn.execute("UPDATE users SET lock_until=0 WHERE username='sup1'")
+        user, _message = core.authenticate("sup1", "wrong-seventh")
+        self.assertIsNone(user)
+        with core.db_connect() as conn:
+            third_deadline = conn.execute("SELECT lock_until FROM users WHERE username='sup1'").fetchone()[0]
+        self.assertGreaterEqual(third_deadline - core.time.time(), 119)
+        self.assertLessEqual(third_deadline - core.time.time(), 120)
+
     def test_login_lockout_uses_progressive_30_60_120_second_delays(self):
         self.assertEqual(core.login_lock_delay_seconds(0), 0)
         self.assertEqual(core.login_lock_delay_seconds(4), 0)
