@@ -3725,13 +3725,8 @@ class SchoolPassApp:
     def check_inactivity(self):
         if not self.root.winfo_exists():
             return
-        enabled = core.setting('auto_lock_enabled', '1') != '0'
-        try:
-            idle_minutes = max(1, min(120, int(core.setting('auto_lock_minutes', '10'))))
-        except (TypeError, ValueError):
-            idle_minutes = 10
-        timeout_seconds = idle_minutes * 60
-        if enabled and not self._locked and not self._critical_operation and time.time() - self.last_activity >= timeout_seconds:
+        timeout_seconds = core.idle_lock_timeout_seconds()
+        if timeout_seconds is not None and not self._locked and not self._critical_operation and time.time() - self.last_activity >= timeout_seconds:
             self._locked = True
             self.root.withdraw()  # hide student data completely while locked
             login = LoginDialog(self.root, lock_mode=True, prefill=self.current_user['username'])
