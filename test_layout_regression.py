@@ -148,5 +148,52 @@ class MainScrollTests(unittest.TestCase):
                 child.destroy()
 
 
+    def _make_ui(self):
+        data = Path(tempfile.mkdtemp(dir=testenv.ROOT)) / "data"
+        for sub in ("prints", "backups", "logs"):
+            (data / sub).mkdir(parents=True, exist_ok=True)
+        core.DATA_DIR, core.DB_PATH, core.LOG_PATH = data, data / "schoolpass.sqlite3", data / "logs" / "schoolpass.log"
+        core.init_db()
+        admin_id, _ = core.bootstrap_admin("director", "المدير", "TestPassword123!")
+        with core.db_connect() as conn:
+            user = conn.execute("SELECT * FROM users WHERE id=?", (admin_id,)).fetchone()
+        return app.SchoolPassApp(_ROOT, user)
+
+    def test_ctrl_f_opens_search_without_error_and_forms_are_not_duplicated(self):
+        """Ctrl+F used to raise AttributeError (no quick_search_entry any more) and every Ctrl+1..4 /
+        tile click stacked another issue form on top of the previous one."""
+        from tkinter import Toplevel
+        errors = []
+        _ROOT.report_callback_exception = lambda exc, val, tb: errors.append(f"{exc.__name__}: {val}")
+        ui = self._make_ui()
+        tops = lambda: [w for w in _ROOT.winfo_children() if isinstance(w, Toplevel)]
+        try:
+            _ROOT.deiconify()          # key events are only delivered to a mapped, focused window
+            for _ in range(20):
+                _ROOT.update()
+            _ROOT.focus_force()
+            _ROOT.update()
+            _ROOT.event_generate("<Control-Key-f>")
+            for _ in range(10):
+                _ROOT.update()
+            self.assertEqual(errors, [])
+            self.assertEqual(len(tops()), 1, "Ctrl+F opens the searchable operations log")
+            for window in tops():
+                window.destroy()
+            for _ in range(3):
+                _ROOT.event_generate("<Control-Key-1>")
+                for _ in range(5):
+                    _ROOT.update()
+            _ROOT.event_generate("<Control-Key-3>")
+            for _ in range(5):
+                _ROOT.update()
+            self.assertEqual(errors, [])
+            self.assertEqual(len(tops()), 1, "repeated shortcuts must focus the open form, not stack new ones")
+        finally:
+            _ROOT.withdraw()
+            for child in list(_ROOT.winfo_children()):
+                child.destroy()
+
+
 if __name__ == "__main__":
     unittest.main()

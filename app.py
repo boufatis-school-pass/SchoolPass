@@ -1421,11 +1421,11 @@ class SchoolPassApp:
         make_style(root)
         self.build_ui()
         self.root.bind_all('<F5>', lambda _e: self.refresh_all())
-        self.root.bind_all('<Control-Key-1>', lambda _e: RecordForm(self, 'late'))
-        self.root.bind_all('<Control-Key-2>', lambda _e: RecordForm(self, 'absence_return'))
-        self.root.bind_all('<Control-Key-3>', lambda _e: RecordForm(self, 'exit_permit'))
-        self.root.bind_all('<Control-Key-4>', lambda _e: RecordForm(self, 'special_entry'))
-        self.root.bind_all('<Control-Key-f>', lambda _e: self.quick_search_entry.focus_set())
+        self.root.bind_all('<Control-Key-1>', lambda _e: self.open_record_form('late'))
+        self.root.bind_all('<Control-Key-2>', lambda _e: self.open_record_form('absence_return'))
+        self.root.bind_all('<Control-Key-3>', lambda _e: self.open_record_form('exit_permit'))
+        self.root.bind_all('<Control-Key-4>', lambda _e: self.open_record_form('special_entry'))
+        self.root.bind_all('<Control-Key-f>', lambda _e: self.focus_search())
         self.root.bind_all('<Control-Shift-Key-p>', lambda _e: self.daily_summary())
         self.root.bind_all('<Control-Alt-Key-d>', lambda _e: self.toggle_theme())
         # Windows sometimes ignores a maximize request made before mapping.
@@ -1846,10 +1846,10 @@ class SchoolPassApp:
             self.nav_groups[key] = {'header':header,'body':body,'state':state,'toggle':toggle}
 
         add_group('permits','إصدار الرخص',[
-            ('رخصة دخول — تأخر',lambda:RecordForm(self,'late')),
-            ('عودة بعد الغياب',lambda:RecordForm(self,'absence_return')),
-            ('دخول خاص — طرد / إدارة',lambda:RecordForm(self,'special_entry')),
-            ('خروج استثنائي',lambda:RecordForm(self,'exit_permit')),
+            ('رخصة دخول — تأخر',lambda:self.open_record_form('late')),
+            ('عودة بعد الغياب',lambda:self.open_record_form('absence_return')),
+            ('دخول خاص — طرد / إدارة',lambda:self.open_record_form('special_entry')),
+            ('خروج استثنائي',lambda:self.open_record_form('exit_permit')),
         ],expanded=True)
         add_group('students','إدارة التلاميذ',[
             ('ملفات التلاميذ',self.manage_students),
@@ -1929,13 +1929,13 @@ class SchoolPassApp:
         dark_mode = core.setting('theme', 'light') == 'dark'
         tile_specs = [
             ('＋', 'رخصة دخول — تأخر', 'إصدار رخصة وتسجيل الحالة',
-             lambda: RecordForm(self, 'late'), '#EAF4FF', '#D6E8FF', '#244F7A'),
+             lambda: self.open_record_form('late'), '#EAF4FF', '#D6E8FF', '#244F7A'),
             ('↗', 'تصريح خروج', 'إصدار التصريح وتسجيل العودة',
-             lambda: RecordForm(self, 'exit_permit'), '#E8F7F0', '#C9EBDD', '#176342'),
+             lambda: self.open_record_form('exit_permit'), '#E8F7F0', '#C9EBDD', '#176342'),
             ('↩', 'عودة بعد الغياب', 'تسجيل عودة التلميذ',
-             lambda: RecordForm(self, 'absence_return'), '#FFF4E5', '#F9E2BD', '#805018'),
+             lambda: self.open_record_form('absence_return'), '#FFF4E5', '#F9E2BD', '#805018'),
             ('⚑', 'دخول خاص', 'حالات الطرد أو الدخول الإداري',
-             lambda: RecordForm(self, 'special_entry'), '#F2EDFF', '#E0D5FF', '#573A91'),
+             lambda: self.open_record_form('special_entry'), '#F2EDFF', '#E0D5FF', '#573A91'),
             ('⌕', 'سجل العمليات', 'عرض السجلات والبحث والتصفية',
              self.open_logs, '#E7F8FA', '#C8EDF0', '#17616B'),
             ('▤', 'الإحصائيات', 'مؤشرات الأداء وتحليل النتائج',
@@ -2076,8 +2076,8 @@ class SchoolPassApp:
             self.home_activity_tree.column(col, width=width, minwidth=55, anchor=E, stretch=True)
         home_scroll = ttk.Scrollbar(activity, orient='vertical', command=self.home_activity_tree.yview)
         self.home_activity_tree.configure(yscrollcommand=home_scroll.set)
+        home_scroll.pack(side=LEFT, fill=Y)   # scrollbar first: the expanding table must not push it out of view
         self.home_activity_tree.pack(side=RIGHT, fill=BOTH, expand=True)
-        home_scroll.pack(side=LEFT, fill=Y)
         self.home_activity_tree.bind('<Double-1>', self.open_home_record)
         self._apply_home_activity_tags()
 
@@ -2430,12 +2430,12 @@ class SchoolPassApp:
         sy = ttk.Scrollbar(wrap, orient='vertical', command=tree.yview)
         sx = ttk.Scrollbar(wrap, orient='horizontal', command=tree.xview)
         tree.configure(yscrollcommand=sy.set, xscrollcommand=sx.set)
-        tree.pack(side=LEFT, fill=BOTH, expand=True); sy.pack(side=RIGHT, fill=Y); sx.pack(side='bottom', fill=X)
+        sx.pack(side='bottom', fill=X); sy.pack(side=RIGHT, fill=Y); tree.pack(side=LEFT, fill=BOTH, expand=True)
         for r in rows:
             tree.insert('', END, iid=str(r['id']), values=(r['record_no'], r.get('issued_at') or r.get('created_at'),
                 kind_label(r['kind']), r['student_name'], r['class_name'], r.get('supervisor') or '—', status_label(r['status'])))
         tree.bind('<Double-1>', lambda _e: self.show_record(int(tree.selection()[0])) if tree.selection() else None)
-        ttk.Button(win, text='عرض تفاصيل السجل المحدد', command=lambda: self.show_record(int(tree.selection()[0])) if tree.selection() else messagebox.showinfo('اختيار', 'حدد سجلًا أولًا.', parent=win), style='Accent.TButton').pack(pady=(0, 12))
+        ttk.Button(win, text='عرض تفاصيل السجل المحدد', command=lambda: self.show_record(int(tree.selection()[0])) if tree.selection() else messagebox.showinfo('اختيار', 'حدد سجلًا أولًا.', parent=win), style='Accent.TButton').pack(side='bottom', pady=(0, 12), before=wrap)
 
     def daily_summary(self):
         """Generate the director-ready A4 daily handover report and open print options."""
@@ -2466,8 +2466,34 @@ class SchoolPassApp:
         for r in rows:
             d=json.loads(r['details_json'] or '{}')
             tree.insert('',END,iid=str(r['id']),values=(r['record_no'],r['student_name'],r['class_name'],r['issued_at'] or r['created_at'],d.get('guardian_name','—'),r['supervisor'] or '—'))
-        ttk.Label(win,text=f"عدد التلاميذ الذين لم تُسجل عودتهم: {len(rows)}",font=(UI_FONT_FAMILY,10,'bold')).pack(pady=(0,8))
-        ttk.Button(win,text='عرض الرخصة المحددة',command=lambda: self.show_record(int(tree.selection()[0])) if tree.selection() else messagebox.showinfo('اختيار', 'حدد رخصة أولًا.', parent=win)).pack(pady=(0,10))
+        # Bottom controls are packed before the expanding table (before=tree) so a short window cannot squeeze them out.
+        count_label = ttk.Label(win,text=f"عدد التلاميذ الذين لم تُسجل عودتهم: {len(rows)}",font=(UI_FONT_FAMILY,10,'bold'))
+        count_label.pack(side='bottom',pady=(0,8),before=tree)
+        ttk.Button(win,text='عرض الرخصة المحددة',command=lambda: self.show_record(int(tree.selection()[0])) if tree.selection() else messagebox.showinfo('اختيار', 'حدد رخصة أولًا.', parent=win)).pack(side='bottom',pady=(0,10),before=count_label)
+
+    def open_record_form(self, kind):
+        """Open an issue form once: a repeated click/shortcut focuses the open form instead of stacking duplicates."""
+        forms = self.__dict__.setdefault('_record_forms', {})
+        for key, form in list(forms.items()):
+            try:
+                if form.win.winfo_exists():
+                    form.win.lift()
+                    form.win.focus_force()
+                    return form
+            except Exception:
+                pass
+            forms.pop(key, None)
+        form = RecordForm(self, kind)
+        forms[kind] = form
+        return form
+
+    def focus_search(self):
+        """Ctrl+F: the home page no longer has a quick-search box, so open the searchable operations log."""
+        entry = getattr(self, 'quick_search_entry', None)
+        if entry is not None:
+            entry.focus_set()
+            return
+        self.open_logs()
 
     def clear_quick_search(self):
         if hasattr(self, 'quick_search_var'):
@@ -2909,16 +2935,17 @@ class SchoolPassApp:
         history_y = ttk.Scrollbar(history_wrap, orient='vertical', command=tree.yview)
         history_x = ttk.Scrollbar(history_wrap, orient='horizontal', command=tree.xview)
         tree.configure(yscrollcommand=history_y.set, xscrollcommand=history_x.set)
-        tree.pack(side=LEFT, fill=BOTH, expand=True)
-        history_y.pack(side=RIGHT, fill=Y)
         history_x.pack(side='bottom', fill=X)
+        history_y.pack(side=RIGHT, fill=Y)
+        tree.pack(side=LEFT, fill=BOTH, expand=True)
         for r in records:
             typetag = 'late' if r['kind']=='late' else ('absence' if r['kind']=='absence_return' else ('special' if r['kind']=='special_entry' else 'exit'))
             tags = ('cancelled',) if r['status']=='cancelled' else (typetag,)
             tree.insert('', END, iid=str(r['id']), values=(r['record_no'], kind_label(r['kind']), r['issued_at'] or r['created_at'], r['reason'] or '—', status_label(r['status']), r['supervisor'] or '—'), tags=tags)
         tree.bind('<Double-1>', lambda _e: self.show_record(int(tree.selection()[0])) if tree.selection() else None)
-        ttk.Label(win, text='مدة الغياب التراكمية محسوبة من فترات العودة بعد الغياب التي أدخلها المشرف يدويًا، وليست سجل غياب يوميًا تلقائيًا.', wraplength=1000).pack(pady=(4, 9))
-        bar = ttk.Frame(win); bar.pack(fill=X, padx=12, pady=(0, 12))
+        profile_note = ttk.Label(win, text='مدة الغياب التراكمية محسوبة من فترات العودة بعد الغياب التي أدخلها المشرف يدويًا، وليست سجل غياب يوميًا تلقائيًا.', wraplength=1000)
+        profile_note.pack(side='bottom', pady=(4, 9), before=history_wrap)   # bottom bars precede the expanding table
+        bar = ttk.Frame(win); bar.pack(side='bottom', fill=X, padx=12, pady=(0, 12), before=profile_note)
         ttk.Button(bar, text='عرض تفاصيل العملية المحددة', command=lambda: self.show_record(int(tree.selection()[0])) if tree.selection() else messagebox.showinfo('اختيار', 'حدد عملية أولًا.', parent=win), style='Accent.TButton').pack(side=RIGHT, padx=4)
         ttk.Button(bar, text='إغلاق', command=win.destroy).pack(side=RIGHT, padx=4)
 
@@ -3114,6 +3141,7 @@ class SchoolPassApp:
         ttk.Button(bar,text='تصدير كل السجل',command=self.export_records).pack(side=LEFT,padx=3)
         tree.bind('<Double-1>',selected_details); ent.bind('<Return>',lambda _e:apply_filters()); ent.bind('<KeyRelease>',schedule_search)
         refresh()
+        ent.focus_set()
 
     def export_records(self):
         path = filedialog.asksaveasfilename(parent=self.root, title='تصدير سجل العمليات', defaultextension='.csv', filetypes=[('CSV', '*.csv')])
@@ -3577,13 +3605,15 @@ class SchoolPassApp:
         ttk.Label(form, text='ألوان الواجهة (يمكن تغييرها في أي وقت):', style='Title.TLabel').pack(anchor=E, pady=(14, 5))
         color_row = ttk.Frame(form)
         color_row.pack(fill=X, pady=3)
+        color_row_secondary = ttk.Frame(form)   # one row per colour: four labels + two buttons overflowed one row
+        color_row_secondary.pack(fill=X, pady=3)
         primary_preview = ttk.Label(color_row, text='اللون الرئيسي', width=18, anchor=E)
         primary_preview.pack(side=RIGHT, padx=5)
         primary_value = ttk.Label(color_row, textvariable=primary, width=12, relief='groove', anchor='center', style='ThemePrimary.TLabel')
         primary_value.pack(side=RIGHT, padx=5)
-        secondary_preview = ttk.Label(color_row, text='اللون الثانوي', width=18, anchor=E)
-        secondary_preview.pack(side=RIGHT, padx=(20, 5))
-        secondary_value = ttk.Label(color_row, textvariable=secondary, width=12, relief='groove', anchor='center', style='ThemeSecondary.TLabel')
+        secondary_preview = ttk.Label(color_row_secondary, text='اللون الثانوي', width=18, anchor=E)
+        secondary_preview.pack(side=RIGHT, padx=5)
+        secondary_value = ttk.Label(color_row_secondary, textvariable=secondary, width=12, relief='groove', anchor='center', style='ThemeSecondary.TLabel')
         secondary_value.pack(side=RIGHT, padx=5)
 
         theme_style = ttk.Style(win)
@@ -3602,7 +3632,7 @@ class SchoolPassApp:
         paint_swatch('ThemePrimary.TLabel', primary.get())
         paint_swatch('ThemeSecondary.TLabel', secondary.get())
         ttk.Button(color_row, text='اختيار الرئيسي', command=lambda: choose_color(primary, 'اختر اللون الرئيسي', 'ThemePrimary.TLabel')).pack(side=RIGHT, padx=4)
-        ttk.Button(color_row, text='اختيار الثانوي', command=lambda: choose_color(secondary, 'اختر اللون الثانوي', 'ThemeSecondary.TLabel')).pack(side=RIGHT, padx=4)
+        ttk.Button(color_row_secondary, text='اختيار الثانوي', command=lambda: choose_color(secondary, 'اختر اللون الثانوي', 'ThemeSecondary.TLabel')).pack(side=RIGHT, padx=4)
 
         def reset_theme():
             primary.set(core.DEFAULT_THEME_PRIMARY)
