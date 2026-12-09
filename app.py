@@ -844,7 +844,12 @@ class LoginDialog:
         win.geometry('470x400')
         win.transient(root)
         win.grab_set()
-        win.protocol('WM_DELETE_WINDOW', win.destroy)
+        def close_login():
+            if lock_mode:
+                err.set('الجلسة مقفلة. أدخل كلمة المرور للمتابعة؛ لا يمكن إغلاق شاشة القفل.')
+                return
+            win.destroy()
+        win.protocol('WM_DELETE_WINDOW', close_login)
         add_dialog_header(win, f'SchoolPass {APP_VERSION}',
                           'نظام إدارة رخص الدخول والخروج — ' + setting('school_name', SCHOOL_NAME))
         form = ttk.Frame(win, style='DialogCard.TFrame')
@@ -1408,6 +1413,7 @@ class SchoolPassApp:
         self._update_check_running = False
         self.last_activity = time.time()
         self._locked = False
+        self._critical_operation = False
         configure_window(root, f"SchoolPass — {setting('school_name', SCHOOL_NAME)}", '1180x760')
         try:
             sw = int(root.winfo_screenwidth() or 1366)
@@ -3598,6 +3604,8 @@ class SchoolPassApp:
         secondary = StringVar(value=secondary_saved)
         backup_path = StringVar(value=core.setting('external_backup_path', ''))
         late_threshold = StringVar(value=core.setting('late_alert_threshold', '3'))
+        auto_lock_enabled = BooleanVar(value=core.setting('auto_lock_enabled', '1') != '0')
+        auto_lock_minutes = StringVar(value=core.setting('auto_lock_minutes', '10'))
         rtl_enabled = BooleanVar(value=True)
         ttk.Label(form, text='اسم المؤسسة على الوصول والتصاريح:').pack(anchor=E)
         ttk.Entry(form, textvariable=name, justify='right').pack(fill=X, pady=6)
@@ -3642,6 +3650,13 @@ class SchoolPassApp:
         ttk.Button(form, text='استعادة الألوان الافتراضية', command=reset_theme).pack(anchor=E, pady=4)
         ttk.Label(form, text='حد إنذار التأخر المتكرر خلال الشهر (2–20):').pack(anchor=E, pady=(10, 0))
         ttk.Entry(form, textvariable=late_threshold, justify='center', width=8).pack(anchor=E, pady=3)
+        ttk.Label(form, text='حماية الجلسة من ترك الحاسوب مفتوحًا:', style='Title.TLabel').pack(anchor=E, pady=(14, 4))
+        ttk.Checkbutton(form, text='تفعيل القفل التلقائي (موصى به)', variable=auto_lock_enabled).pack(anchor=E, pady=3)
+        lock_row = ttk.Frame(form)
+        lock_row.pack(fill=X, pady=3)
+        ttk.Label(lock_row, text='مدة الخمول قبل القفل (دقيقة، من 1 إلى 120):').pack(side=RIGHT, padx=5)
+        ttk.Entry(lock_row, textvariable=auto_lock_minutes, justify='center', width=7).pack(side=RIGHT, padx=5)
+        ttk.Label(form, text='عند القفل تبقى بيانات العمل مفتوحة داخل البرنامج ولا يتم تسجيل الخروج؛ يلزم إدخال كلمة المرور نفسها للمتابعة.', style='Subtitle.TLabel', wraplength=650, justify='right').pack(anchor=E, pady=4)
         ttk.Label(form, text='يُعرض النص العربي تلقائيًا بالاتجاه الصحيح دون إضافة حركات صوتية أو معالجة مكررة.', style='Subtitle.TLabel', wraplength=650).pack(anchor=E, pady=4)
         backup_row = ttk.Frame(form); backup_row.pack(fill=X, pady=(10, 3))
         ttk.Label(backup_row, text='مجلد نسخة احتياطية خارجي (USB أو قرص آخر):').pack(anchor=E)
@@ -3655,7 +3670,9 @@ class SchoolPassApp:
 
         def save():
             try:
-                core.save_preferences_as(self.current_user['id'], name.get(), primary.get(), secondary.get(), late_threshold.get(), backup_path.get(), rtl_enabled.get())
+                core.save_preferences_as(self.current_user['id'], name.get(), primary.get(), secondary.get(),
+                    late_threshold.get(), backup_path.get(), rtl_enabled.get(),
+                    auto_lock_enabled.get(), auto_lock_minutes.get())
             except USER_ERRORS as exc:
                 show_error(win, 'تعذر الحفظ', exc)
                 return
@@ -3700,7 +3717,13 @@ class SchoolPassApp:
     def check_inactivity(self):
         if not self.root.winfo_exists():
             return
-        if not self._locked and time.time() - self.last_activity > AUTO_LOCK_SECONDS:
+        enabled = core.setting('auto_lock_enabled', '1') != '0'
+        try:
+            idle_minutes = max(1, min(120, int(core.setting('auto_lock_minutes', '10'))))
+        except (TypeError, ValueError):
+            idle_minutes = 10
+        timeout_seconds = idle_minutes * 60
+        if enabled and not self._locked and not self._critical_operation and time.time() - self.last_activity >= timeout_seconds:
             self._locked = True
             self.root.withdraw()  # hide student data completely while locked
             login = LoginDialog(self.root, lock_mode=True, prefill=self.current_user['username'])
