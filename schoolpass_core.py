@@ -3820,7 +3820,7 @@ def create_guardian_summons_pdf(dest_path, student_key: str, user_id, month: str
     """Create an Arabic guardian summons for a pupil meeting the monthly attendance thresholds."""
     actor = require_user(user_id)
     month = month or date.today().strftime("%Y-%m")
-    if not re.fullmatch(r"\\d{4}-\\d{2}", month):
+    if not re.fullmatch(r"\d{4}-\d{2}", month):
         raise ValueError("صيغة الشهر غير صحيحة؛ استعمل YYYY-MM.")
     try:
         threshold = max(2, min(20, int(setting("late_alert_threshold", "3"))))
