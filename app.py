@@ -1427,6 +1427,7 @@ class SchoolPassApp:
         self._fullscreen_mode = False
         make_style(root)
         self.build_ui()
+        self.root.bind_all('<F1>', lambda _e: self.show_help())
         self.root.bind_all('<F5>', lambda _e: self.refresh_all())
         self.root.bind_all('<Control-Key-1>', lambda _e: self.open_record_form('late'))
         self.root.bind_all('<Control-Key-2>', lambda _e: self.open_record_form('absence_return'))
@@ -1866,6 +1867,7 @@ class SchoolPassApp:
         ])
         add_group('followup','المتابعة والتقارير',[
             ('مركز التقارير والقوالب',self.report_center),
+            ('المساعدة ودليل الاستخدام (F1)',self.show_help),
             ('سجل العمليات والتصفية',self.open_logs),
             ('الإحصائيات والرسوم',self.show_stats),
             ('التقارير الشهرية',self.monthly_report),
@@ -2481,6 +2483,46 @@ class SchoolPassApp:
             show_error(self.root, 'تعذر إنشاء التقرير اليومي', exc)
             return
         self._show_print_options(out, self.root, title='التقرير اليومي — ورقة A4 للمدير')
+
+    def show_help(self):
+        win = Toplevel(self.root)
+        win.title('المساعدة ودليل استخدام SchoolPass')
+        win.geometry('780x650')
+        win.minsize(640, 480)
+        win.transient(self.root)
+        body = ttk.Frame(win, padding=18)
+        body.pack(fill=BOTH, expand=True)
+        ttk.Label(body, text='دليل الاستخدام السريع', style='Title.TLabel').pack(anchor=E)
+        ttk.Label(body, text='يمكن فتح هذه النافذة في أي وقت بالضغط على F1.',
+                  style='Subtitle.TLabel').pack(anchor=E, pady=(3, 10))
+        content = (
+            'إصدار الرخص والمتابعة\\n'
+            '• استخدم الوصول السريع أو القائمة الجانبية لإصدار رخصة دخول أو خروج.\\n'
+            '• ابحث عن التلميذ بالاسم أو رقم التعريف، ثم راجع بياناته قبل الحفظ.\\n'
+            '• سجّل عودة التلميذ من نافذة تفاصيل رخصة الخروج؛ لا تصدر رخصة خروج ثانية قبل إغلاق السابقة.\\n\\n'
+            'البحث والتنقل\\n'
+            '• Ctrl+F: الانتقال إلى البحث السريع.\\n'
+            '• Ctrl+1: رخصة دخول بسبب التأخر.\\n'
+            '• Ctrl+2: عودة بعد الغياب.\\n'
+            '• Ctrl+3: تصريح خروج.\\n'
+            '• Ctrl+4: دخول خاص.\\n'
+            '• F5: تحديث البيانات.\\n'
+            '• F11: ملء الشاشة.\\n'
+            '• F1: فتح هذا الدليل.\\n\\n'
+            'الأمان والنسخ الاحتياطي\\n'
+            '• تُقفل الجلسة تلقائيًا بعد 10 دقائق من الخمول افتراضيًا؛ يمكن للمدير تغيير المدة من إعدادات المؤسسة.\\n'
+            '• بعد خمس محاولات دخول خاطئة يبدأ قفل مؤقت متدرج.\\n'
+            '• راجع النسخ الاحتياطي دوريًا، واحتفظ بنسخة على قرص أو USB منفصل.\\n'
+            '• شاشة «صحة النظام» تعرض سلامة قاعدة البيانات وحالة أحدث نسخة احتياطية ومساحة القرص.\\n\\n'
+            'رموز QR\\n'
+            '• البرنامج ينشئ رموز QR ويطبعها، لكنه لا يمسحها بالكاميرا حاليًا.\\n'
+            '• لا تعتمد على الرمز وحده؛ تحقق من بيانات الرخصة ووقت انتهائها.'
+        )
+        text_box = Text(body, wrap='word', height=22, font=(UI_FONT_FAMILY, 11))
+        text_box.pack(fill=BOTH, expand=True)
+        text_box.insert('1.0', rtl_display(content))
+        text_box.configure(state='disabled')
+        ttk.Button(body, text='إغلاق', command=win.destroy).pack(anchor=E, pady=(10, 0))
 
     def show_system_health(self):
         if self.current_user['role'] != 'admin':
