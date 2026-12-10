@@ -2075,7 +2075,9 @@ class SchoolPassApp:
         intervention_head = ttk.Frame(intervention, style='Surface.TFrame')
         intervention_head.pack(fill=X)
         ttk.Label(intervention_head, text='حالات تحتاج تدخلاً', style='Section.TLabel').pack(side=RIGHT)
-        ttk.Button(intervention_head, text='عرض حالات الخروج', command=self.show_open_exits).pack(side=LEFT)
+        ttk.Button(intervention_head, text='الخروج المتأخر', command=self.show_open_exits).pack(side=LEFT, padx=3)
+        ttk.Button(intervention_head, text='رخص غير مطبوعة', command=lambda: self.show_intervention_list('unprinted')).pack(side=LEFT, padx=3)
+        ttk.Button(intervention_head, text='تأخر متكرر', command=lambda: self.show_intervention_list('repeated_late')).pack(side=LEFT, padx=3)
         self.intervention_text = DisplayStringVar(value='جارٍ فحص الحالات المفتوحة...')
         ttk.Label(intervention, textvariable=self.intervention_text, style='Subtitle.TLabel',
                   justify='right', wraplength=900).pack(fill=X, anchor=E, pady=(5, 0))
@@ -2420,11 +2422,17 @@ class SchoolPassApp:
                     f"إجمالي الحالات المفتوحة: {intervention['open_count']}."
                 )
             elif intervention['open_count']:
-                self.intervention_text.set(
-                    f"توجد {intervention['open_count']} حالة خروج مفتوحة، ولم تتجاوز أيٌّ منها مدة التنبيه المحددة ({intervention['overdue_minutes']} دقيقة)."
-                )
+                exit_text = f"توجد {intervention['open_count']} حالة خروج مفتوحة، ولم تتجاوز أيٌّ منها مدة التنبيه المحددة ({intervention['overdue_minutes']} دقيقة)."
+                self.intervention_text.set(exit_text + f" | رخص غير مطبوعة: {intervention['unprinted_count']} | تلاميذ بتأخر متكرر: {intervention['repeated_late_count']}.")
             else:
-                self.intervention_text.set('لا توجد حالات خروج مفتوحة تحتاج إلى متابعة حاليًا.')
+                self.intervention_text.set(
+                    f"لا توجد حالات خروج مفتوحة متأخرة. رخص غير مطبوعة: {intervention['unprinted_count']} | "
+                    f"تلاميذ بتأخر متكرر: {intervention['repeated_late_count']}."
+                )
+            if intervention['overdue_count']:
+                self.intervention_text.set(
+                    self.intervention_text.get() + f" | خروج متأخر: {intervention['overdue_count']}."
+                )
         values = {
             'students': metrics['students_active'],
             'today_entry': today['entry_students'],
@@ -2494,6 +2502,45 @@ class SchoolPassApp:
             show_error(self.root, 'تعذر إنشاء التقرير اليومي', exc)
             return
         self._show_print_options(out, self.root, title='التقرير اليومي — ورقة A4 للمدير')
+
+    def show_intervention_list(self, kind):
+        data = core.dashboard_intervention_items()
+        if kind == 'unprinted':
+            rows = data['unprinted']
+            title = 'الرخص والسجلات التي لم تُطبع'
+            cols = ('record_no', 'student', 'class', 'kind', 'issued')
+            headings = [('record_no', 'رقم الرخصة', 130), ('student', 'التلميذ', 200),
+                        ('class', 'القسم', 130), ('kind', 'النوع', 150), ('issued', 'تاريخ الإصدار', 160)]
+            values = lambda row: (row['record_no'], row['student_name'], row['class_name'],
+                                  {'late':'تأخر','absence_return':'عودة بعد غياب','special_entry':'دخول خاص','exit_permit':'خروج'}.get(row['kind'], row['kind']),
+                                  row['issued'])
+        elif kind == 'repeated_late':
+            rows = data['repeated_late']
+            title = 'التلاميذ ذوو التأخر المتكرر هذا الشهر'
+            cols = ('student', 'class', 'count')
+            headings = [('student', 'التلميذ', 240), ('class', 'القسم', 180), ('count', 'مرات التأخر', 130)]
+            values = lambda row: (row['student_name'], row['class_name'], row['late_count'])
+        else:
+            return
+        win = Toplevel(self.root)
+        win.title(title)
+        win.geometry('820x480')
+        win.minsize(640, 360)
+        win.transient(self.root)
+        ttk.Label(win, text=title, style='Title.TLabel').pack(anchor=E, padx=14, pady=10)
+        wrap = ttk.Frame(win)
+        wrap.pack(fill=BOTH, expand=True, padx=12, pady=8)
+        tree = ttk.Treeview(wrap, columns=cols, show='headings')
+        for col, heading, width in headings:
+            tree.heading(col, text=heading)
+            tree.column(col, width=width, anchor=E)
+        scroll = ttk.Scrollbar(wrap, orient='vertical', command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        scroll.pack(side=LEFT, fill=Y)
+        tree.pack(side=RIGHT, fill=BOTH, expand=True)
+        for row in rows:
+            tree.insert('', END, values=values(row))
+        ttk.Label(win, text=f'عدد الحالات: {len(rows)}', style='Status.TLabel').pack(fill=X, side='bottom')
 
     def show_student_attention(self):
         win = Toplevel(self.root)
