@@ -1868,6 +1868,7 @@ class SchoolPassApp:
         add_group('followup','المتابعة والتقارير',[
             ('مركز التقارير والقوالب',self.report_center),
             ('المساعدة ودليل الاستخدام (F1)',self.show_help),
+            ('تحليل الغياب والتأخر المتكرر',self.show_student_attention),
             ('سجل العمليات والتصفية',self.open_logs),
             ('الإحصائيات والرسوم',self.show_stats),
             ('التقارير الشهرية',self.monthly_report),
@@ -2483,6 +2484,57 @@ class SchoolPassApp:
             show_error(self.root, 'تعذر إنشاء التقرير اليومي', exc)
             return
         self._show_print_options(out, self.root, title='التقرير اليومي — ورقة A4 للمدير')
+
+    def show_student_attention(self):
+        win = Toplevel(self.root)
+        win.title('تحليل الغياب والتأخر المتكرر')
+        win.geometry('920x560')
+        win.minsize(720, 420)
+        win.transient(self.root)
+        header = ttk.Frame(win, padding=14)
+        header.pack(fill=X)
+        ttk.Label(header, text='التلاميذ الذين يحتاجون إلى متابعة', style='Title.TLabel').pack(anchor=E)
+        ttk.Label(header, text='تحليل شهري للسجلات المسجلة فقط؛ النتائج مؤشرات للمراجعة وليست قرارات آلية.',
+                  style='Subtitle.TLabel', wraplength=850, justify='right').pack(anchor=E, pady=(3, 8))
+        controls = ttk.Frame(header)
+        controls.pack(fill=X, pady=4)
+        month = StringVar(value=date.today().strftime('%Y-%m'))
+        min_lates = StringVar(value='3')
+        min_absence = StringVar(value='3')
+        ttk.Label(controls, text='الشهر YYYY-MM').pack(side=RIGHT, padx=4)
+        ttk.Entry(controls, textvariable=month, width=10, justify='center').pack(side=RIGHT, padx=4)
+        ttk.Label(controls, text='حد التأخر').pack(side=RIGHT, padx=4)
+        ttk.Entry(controls, textvariable=min_lates, width=5, justify='center').pack(side=RIGHT, padx=4)
+        ttk.Label(controls, text='حد أيام الغياب').pack(side=RIGHT, padx=4)
+        ttk.Entry(controls, textvariable=min_absence, width=5, justify='center').pack(side=RIGHT, padx=4)
+        cols = ('student', 'class', 'late', 'absence_events', 'absence_days')
+        tree = ttk.Treeview(win, columns=cols, show='headings')
+        for col, title, width in [
+            ('student', 'التلميذ', 220), ('class', 'القسم', 150),
+            ('late', 'مرات التأخر', 110), ('absence_events', 'فترات الغياب', 110),
+            ('absence_days', 'أيام الغياب', 110)
+        ]:
+            tree.heading(col, text=title)
+            tree.column(col, width=width, anchor=E)
+        scroll = ttk.Scrollbar(win, orient='vertical', command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        scroll.pack(side=LEFT, fill=Y, padx=(10, 0), pady=8)
+        tree.pack(side=RIGHT, fill=BOTH, expand=True, padx=10, pady=8)
+        status = DisplayStringVar(value='')
+        ttk.Label(win, textvariable=status, style='Status.TLabel').pack(fill=X, side='bottom')
+        def refresh():
+            try:
+                rows = core.student_attention_report(month.get().strip(), min_lates.get(), min_absence.get())
+            except (USER_ERRORS + (TypeError,)):
+                messagebox.showerror('تعذر التحليل', 'تحقق من الشهر YYYY-MM، وحدود التأخر وأيام الغياب.', parent=win)
+                return
+            tree.delete(*tree.get_children())
+            for row in rows:
+                tree.insert('', END, values=(row['student_name'], row['class_name'], row['late_count'],
+                                             row['absence_events'], row['absence_days']))
+            status.set(f'عدد الحالات التي تجاوزت أحد الحدين: {len(rows)}')
+        ttk.Button(controls, text='تحليل', command=refresh, style='Accent.TButton').pack(side=LEFT, padx=4)
+        refresh()
 
     def show_help(self):
         win = Toplevel(self.root)
