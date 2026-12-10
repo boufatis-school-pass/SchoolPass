@@ -45,11 +45,15 @@ jobs:
           python -m pip install --disable-pip-version-check -r requirements_dev.txt
           if ($LASTEXITCODE -ne 0) { throw "Dependency installation failed" }
 
-      - name: Audit Arabic text
+      - name: Audit Arabic text and release preflight
         shell: powershell
         run: |
           python audit_arabic_text.py
           if ($LASTEXITCODE -ne 0) { throw "Arabic text audit failed" }
+          python release_preflight.py
+          if ($LASTEXITCODE -ne 0) { throw "Release preflight failed" }
+          python preflight.py
+          if ($LASTEXITCODE -ne 0) { throw "Windows preflight failed" }
 
       - name: Compile and run regression tests
         shell: powershell
