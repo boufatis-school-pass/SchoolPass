@@ -2522,9 +2522,29 @@ class SchoolPassApp:
                 return
             tree.delete(*tree.get_children())
             for row in rows:
-                tree.insert('', END, values=(row['student_name'], row['class_name'], row['late_count'],
-                                             row['absence_events'], row['absence_days']))
+                tree.insert('', END, iid=str(row['student_key']),
+                            values=(row['student_name'], row['class_name'], row['late_count'],
+                                    row['absence_events'], row['absence_days']))
             status.set(f'عدد الحالات التي تجاوزت أحد الحدين: {len(rows)}')
+        def summon_guardian():
+            selected = tree.selection()
+            if not selected:
+                messagebox.showinfo('اختيار التلميذ', 'حدد تلميذًا من القائمة أولًا.', parent=win)
+                return
+            path = filedialog.asksaveasfilename(parent=win, title='حفظ استدعاء ولي الأمر',
+                defaultextension='.pdf', initialfile=f"استدعاء_ولي_أمر_{selected[0]}_{month.get()}.pdf",
+                filetypes=[('PDF', '*.pdf')])
+            if not path:
+                return
+            try:
+                out = core.create_guardian_summons_pdf(path, selected[0], self.current_user['id'], month.get().strip())
+                self._show_print_options(out, win, title='استدعاء ولي أمر — PDF')
+            except USER_ERRORS as exc:
+                show_error(win, 'تعذر إنشاء الاستدعاء', exc)
+        actions = ttk.Frame(win)
+        actions.pack(fill=X, side='bottom', padx=12, pady=10)
+        ttk.Button(actions, text='إنشاء استدعاء ولي الأمر (PDF)', command=summon_guardian,
+                   style='Accent.TButton').pack(side=RIGHT, padx=4)
         ttk.Button(controls, text='تحليل', command=refresh, style='Accent.TButton').pack(side=LEFT, padx=4)
         refresh()
 
