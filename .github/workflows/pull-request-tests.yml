@@ -1,18 +1,7 @@
 name: SchoolPass pull request tests
 
 on:
-  push:
-    branches:
-      - 'dev/**'
-    paths:
-      - 'app.py'
-      - 'schoolpass_core.py'
-      - 'requirements*.txt'
-      - 'tests/**'
-      - 'test_*.py'
-      - '*preflight*.py'
-      - 'audit_arabic_text.py'
-      - '.github/workflows/**'
+  workflow_dispatch:
   pull_request:
     branches:
       - main
