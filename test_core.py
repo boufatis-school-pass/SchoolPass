@@ -637,13 +637,12 @@ class TestDashboardInterventionsAndHealth(Base):
         self.assertEqual(core.student_attention_report(date.today().strftime("%Y-%m"), 4, 3), [])
 
     def test_period_comparison_counts_each_inclusive_range(self):
-        first_a = core.create_late_slip(self.s1, self.sup, "تأخر")
-        second_a = core.create_late_slip(self.s2, self.sup, "تأخر")
-        first_b = core.create_late_slip(self.s1, self.sup, "تأخر")
-        with core.db_connect() as conn:
-            conn.execute("UPDATE records SET issued_at='2026-01-10T08:00:00' WHERE id=?", (first_a["id"],))
-            conn.execute("UPDATE records SET issued_at='2026-01-20T08:00:00' WHERE id=?", (second_a["id"],))
-            conn.execute("UPDATE records SET issued_at='2026-02-10T08:00:00' WHERE id=?", (first_b["id"],))
+        with mock.patch.object(core, "now_iso", return_value="2026-01-10T08:00:00"):
+            first_a = core.create_late_slip(self.s1, self.sup, "تأخر")
+        with mock.patch.object(core, "now_iso", return_value="2026-01-20T08:00:00"):
+            second_a = core.create_late_slip(self.s2, self.sup, "تأخر")
+        with mock.patch.object(core, "now_iso", return_value="2026-02-10T08:00:00"):
+            first_b = core.create_late_slip(self.s1, self.sup, "تأخر")
         result = core.compare_reporting_periods("2026-01-01", "2026-01-31",
                                                 "2026-02-01", "2026-02-28")
         self.assertEqual(result["period_a"]["permits"], 2)
