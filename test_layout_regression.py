@@ -97,8 +97,14 @@ class MainScrollTests(unittest.TestCase):
             self.assertGreaterEqual(len(buttons), 8)
             bottom = win.winfo_rooty() + win.winfo_height()
             for button in buttons:
-                self.assertGreaterEqual(button.winfo_width(), 60)
-                self.assertLessEqual(button.winfo_rooty() + button.winfo_height(), bottom)
+                self.assertGreaterEqual(
+                    button.winfo_width(), 60,
+                    f"Button {button.cget('text')!r} is clipped: width={button.winfo_width()}, "
+                    f"parent={button.master}, parent_width={button.master.winfo_width()}, "
+                    f"window_width={win.winfo_width()}"
+                )
+                self.assertLessEqual(button.winfo_rooty() + button.winfo_height(), bottom,
+                                     f"Button {button.cget('text')!r} extends below the window")
         finally:
             for child in list(_ROOT.winfo_children()):
                 child.destroy()
