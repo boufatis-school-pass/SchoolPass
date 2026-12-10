@@ -617,6 +617,7 @@ class TestDashboardInterventionsAndHealth(Base):
         self.assertEqual(summary["open_count"], 1)
         self.assertEqual(summary["overdue_count"], 1)
         self.assertEqual(summary["overdue"][0]["record_no"], permit["record_no"])
+        self.assertEqual(summary["unprinted_count"], 1)
         self.assertEqual(core.dashboard_intervention_items(60)["overdue_count"], 0)
 
     def test_student_attention_report_combines_repeated_lateness_and_absence_days(self):
@@ -631,6 +632,9 @@ class TestDashboardInterventionsAndHealth(Base):
         self.assertEqual(rows[0]["student_key"], "T-001")
         self.assertEqual(rows[0]["late_count"], 3)
         self.assertEqual(rows[0]["absence_days"], 2)
+        interventions = core.dashboard_intervention_items()
+        self.assertEqual(interventions["repeated_late_count"], 1)
+        self.assertEqual(interventions["unprinted_count"], 4)
         self.assertEqual(core.student_attention_report(date.today().strftime("%Y-%m"), 4, 3), [])
 
     def test_system_health_snapshot_is_read_only_and_checks_sqlite(self):
