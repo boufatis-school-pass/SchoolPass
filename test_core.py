@@ -607,6 +607,29 @@ class TestRecords(Base):
         self.assertEqual(core.record_by_id(p2["id"])["status"], "valid")
 
 
+class TestDashboardInterventionsAndHealth(Base):
+    def test_overdue_exit_intervention_uses_configured_threshold(self):
+        permit = self.permit()
+        old_time = (datetime.now() - timedelta(minutes=45)).isoformat(timespec="seconds")
+        with core.db_connect() as conn:
+            conn.execute("UPDATE records SET issued_at=? WHERE id=?", (old_time, permit["id"]))
+        summary = core.dashboard_intervention_items(30)
+        self.assertEqual(summary["open_count"], 1)
+        self.assertEqual(summary["overdue_count"], 1)
+        self.assertEqual(summary["overdue"][0]["record_no"], permit["record_no"])
+        self.assertEqual(core.dashboard_intervention_items(60)["overdue_count"], 0)
+
+    def test_system_health_snapshot_is_read_only_and_checks_sqlite(self):
+        before = core.DB_PATH.read_bytes()
+        health = core.system_health_snapshot()
+        after = core.DB_PATH.read_bytes()
+        self.assertEqual(before, after)
+        self.assertEqual(health["integrity"].lower(), "ok")
+        self.assertEqual(health["counts"]["students"], 2)
+        self.assertEqual(health["counts"]["users"], 2)
+        self.assertEqual(health["backup_count"], 0)
+        self.assertFalse(health["backup_ok"])
+
 class TestStatsAndExport(Base):
     def test_stats_exclude_cancelled_and_reprints(self):
         core.create_late_slip(self.s1, self.sup, "حافلة"); l2 = core.create_late_slip(self.s2, self.admin, "حافلة")
