@@ -1360,6 +1360,16 @@ class UserAddDialog:
 
 
 
+def _log_recoverable_error(context: str, exc: BaseException) -> None:
+    """Persist recoverable platform/fallback errors without interrupting the main workflow."""
+    try:
+        LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with LOG_PATH.open('a', encoding='utf-8') as log:
+            log.write(f"\n[{now_iso()}] RECOVERABLE ERROR [{context}]: {type(exc).__name__}: {exc}\n")
+    except OSError:
+        pass
+
+
 def _windows_printer_list() -> tuple[list[str], str]:
     """Enumerate Windows printers without making pywin32 a mandatory dependency."""
     if os.name != 'nt':
@@ -1369,8 +1379,8 @@ def _windows_printer_list() -> tuple[list[str], str]:
         names = [item[2] for item in win32print.EnumPrinters(win32print.PRINTER_ENUM_LOCAL | win32print.PRINTER_ENUM_CONNECTIONS)]
         default = win32print.GetDefaultPrinter() if names else ''
         return sorted(set(names), key=str.casefold), default
-    except Exception:
-        pass
+    except Exception as exc:
+        _log_recoverable_error('Windows printer enumeration API', exc)
     try:
         import subprocess
         script = "$OutputEncoding=[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; " + \
@@ -1387,8 +1397,8 @@ def _windows_printer_list() -> tuple[list[str], str]:
                 names = lines[:split]
                 default = next((line for line in lines[split+1:] if line), '')
                 return sorted(set(names), key=str.casefold), default
-    except Exception:
-        pass
+    except Exception as exc:
+        _log_recoverable_error('PowerShell printer enumeration fallback', exc)
     return [], ''
 
 
