@@ -1797,6 +1797,11 @@ def dashboard_intervention_items(overdue_minutes: int | None = None) -> dict:
             WHERE kind='exit_permit' AND status='valid'
             ORDER BY issued ASC, id ASC
         """).fetchall()
+        unprinted_count = int(conn.execute("""
+            SELECT COUNT(*) FROM records
+            WHERE kind IN ('late','absence_return','special_entry','exit_permit')
+              AND status<>'cancelled' AND COALESCE(printed_count,0)=0
+        """).fetchone()[0])
         unprinted = conn.execute("""
             SELECT id, record_no, student_name, class_name, kind,
                    COALESCE(NULLIF(issued_at,''), created_at) AS issued
@@ -1833,7 +1838,7 @@ def dashboard_intervention_items(overdue_minutes: int | None = None) -> dict:
             overdue.append(item)
     return {"open_count": len(items), "overdue_count": len(overdue),
             "overdue_minutes": overdue_minutes, "items": items, "overdue": overdue,
-            "unprinted_count": len(unprinted), "unprinted": [dict(row) for row in unprinted],
+            "unprinted_count": unprinted_count, "unprinted": [dict(row) for row in unprinted],
             "repeated_late_count": len(repeated_late), "repeated_late": [dict(row) for row in repeated_late],
             "late_threshold": late_threshold}
 
@@ -3149,6 +3154,7 @@ def system_health_snapshot() -> dict:
         free_bytes = 0
     return {
         "integrity": integrity,
+        "app_version": APP_VERSION,
         "database_size": db_size,
         "free_bytes": free_bytes,
         "counts": counts,
