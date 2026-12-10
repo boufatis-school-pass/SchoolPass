@@ -1151,6 +1151,55 @@ def update_student_as(actor, student_id: int, fields: dict) -> sqlite3.Row:
                       f"{old['student_key']}: {student_name(old)} → {clean['first_name']} {clean['last_name']}؛ القسم: {clean['class_name']}"))
         return conn.execute("SELECT * FROM students WHERE id=?", (int(student_id),)).fetchone()
 
+def student_attention_report(month: str | None = None, min_lates: int = 3,
+                            min_absence_days: int = 3) -> list[dict]:
+    """Summarize recurring lateness and recorded absence days for a month."""
+    month = month or date.today().strftime("%Y-%m")
+    if not re.fullmatch(r"\d{4}-\d{2}", month):
+        raise ValueError("صيغة الشهر غير صحيحة؛ استعمل YYYY-MM.")
+    min_lates = max(1, min(30, int(min_lates)))
+    min_absence_days = max(1, min(31, int(min_absence_days)))
+    with db_connect() as conn:
+        late_rows = conn.execute("""
+            SELECT student_key, student_name, class_name, COUNT(*) AS late_count
+            FROM records
+            WHERE kind='late' AND status<>'cancelled'
+              AND substr(COALESCE(NULLIF(issued_at,''),created_at),1,7)=?
+            GROUP BY student_key, student_name, class_name
+        """, (month,)).fetchall()
+        absence_rows = conn.execute("""
+            SELECT student_key, student_name, class_name, details_json
+            FROM records
+            WHERE kind='absence_return' AND status<>'cancelled'
+              AND substr(COALESCE(NULLIF(issued_at,''),created_at),1,7)=?
+        """, (month,)).fetchall()
+    by_student = {}
+    for row in late_rows:
+        by_student[row["student_key"]] = {
+            "student_key": row["student_key"], "student_name": row["student_name"],
+            "class_name": row["class_name"], "late_count": int(row["late_count"]),
+            "absence_events": 0, "absence_days": 0,
+        }
+    for row in absence_rows:
+        item = by_student.setdefault(row["student_key"], {
+            "student_key": row["student_key"], "student_name": row["student_name"],
+            "class_name": row["class_name"], "late_count": 0,
+            "absence_events": 0, "absence_days": 0,
+        })
+        item["absence_events"] += 1
+        try:
+            details = json.loads(row["details_json"] or "{}")
+            item["absence_days"] += max(0, int(details.get("days_count", 0)))
+        except (TypeError, ValueError, json.JSONDecodeError):
+            continue
+    result = [item for item in by_student.values()
+              if item["late_count"] >= min_lates or item["absence_days"] >= min_absence_days]
+    return sorted(result, key=lambda item: (
+        -(item["late_count"] + item["absence_days"]),
+        item["class_name"], item["student_name"]
+    ))
+
+
 def monthly_late_count(student_key: str, month: str | None = None) -> int:
     """Count valid/non-cancelled late slips in YYYY-MM for one student."""
     month = month or date.today().strftime("%Y-%m")
