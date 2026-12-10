@@ -1727,6 +1727,43 @@ def dashboard_metrics(today: date | None = None) -> dict:
             "today": today_data, "week": week_data, "month": month_data}
 
 
+def dashboard_intervention_items(overdue_minutes: int | None = None) -> dict:
+    """Return current valid exit permits and the subset overdue by the configured threshold."""
+    if overdue_minutes is None:
+        try:
+            overdue_minutes = int(setting("overdue_return_minutes", "30"))
+        except (TypeError, ValueError):
+            overdue_minutes = 30
+    overdue_minutes = max(5, min(240, int(overdue_minutes)))
+    with db_connect() as conn:
+        rows = conn.execute("""
+            SELECT id, record_no, student_name, class_name,
+                   COALESCE(NULLIF(issued_at,''), created_at) AS issued
+            FROM records
+            WHERE kind='exit_permit' AND status='valid'
+            ORDER BY issued ASC, id ASC
+        """).fetchall()
+    now = datetime.now()
+    items = []
+    overdue = []
+    for row in rows:
+        raw = str(row["issued"] or "")
+        try:
+            issued = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if issued.tzinfo is not None:
+                issued = issued.astimezone().replace(tzinfo=None)
+            age_minutes = max(0, int((now - issued).total_seconds() // 60))
+        except (TypeError, ValueError, OverflowError):
+            age_minutes = None
+        item = {**dict(row), "age_minutes": age_minutes,
+                "is_overdue": age_minutes is not None and age_minutes >= overdue_minutes}
+        items.append(item)
+        if item["is_overdue"]:
+            overdue.append(item)
+    return {"open_count": len(items), "overdue_count": len(overdue),
+            "overdue_minutes": overdue_minutes, "items": items, "overdue": overdue}
+
+
 def dashboard_detail_records(key: str, today: date | None = None) -> list[dict]:
     """Rows behind dashboard KPI cards; used to make each count explainable."""
     today = today or date.today()
@@ -2195,7 +2232,7 @@ def set_print_mode_as(actor, mode: str) -> None:
 def save_preferences_as(actor, school_name: str, primary: str, secondary: str,
                         late_alert_threshold: int = 3, external_backup_path: str = "",
                         rtl_shaping_enabled: bool = True, auto_lock_enabled: bool = True,
-                        auto_lock_minutes: int = 10) -> None:
+                        auto_lock_minutes: int = 10, overdue_return_minutes: int = 30) -> None:
     """Validate and save all administrator preferences atomically, with one audit event per setting."""
     admin = require_admin(actor)
     school_name = str(school_name or "").strip()
@@ -2217,6 +2254,12 @@ def save_preferences_as(actor, school_name: str, primary: str, secondary: str,
         raise ValueError("مدة القفل التلقائي يجب أن تكون عددًا صحيحًا من 1 إلى 120 دقيقة.") from exc
     if not 1 <= auto_lock_minutes <= 120:
         raise ValueError("مدة القفل التلقائي يجب أن تكون بين دقيقة واحدة و120 دقيقة.")
+    try:
+        overdue_return_minutes = int(overdue_return_minutes)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("مدة تنبيه تأخر العودة يجب أن تكون عددًا صحيحًا من 5 إلى 240 دقيقة.") from exc
+    if not 5 <= overdue_return_minutes <= 240:
+        raise ValueError("مدة تنبيه تأخر العودة يجب أن تكون بين 5 و240 دقيقة.")
     external_backup_path = str(external_backup_path or "").strip()
     if external_backup_path:
         backup_dir = Path(external_backup_path).expanduser()
@@ -2240,6 +2283,7 @@ def save_preferences_as(actor, school_name: str, primary: str, secondary: str,
         "rtl_shaping": "1" if rtl_shaping_enabled else "0",
         "auto_lock_enabled": "1" if auto_lock_enabled else "0",
         "auto_lock_minutes": str(auto_lock_minutes),
+        "overdue_return_minutes": str(overdue_return_minutes),
     }
     labels = {
         "school_name": ("تغيير اسم المؤسسة", "اسم المؤسسة"),
@@ -2251,6 +2295,7 @@ def save_preferences_as(actor, school_name: str, primary: str, secondary: str,
         "rtl_shaping": ("تغيير عرض العربية", "تشكيل النصوص العربية"),
         "auto_lock_enabled": ("تغيير القفل التلقائي", "تفعيل القفل التلقائي"),
         "auto_lock_minutes": ("تغيير القفل التلقائي", "مدة الخمول بالدقائق"),
+        "overdue_return_minutes": ("تغيير تنبيه تأخر العودة", "مدة تأخر العودة بالدقائق"),
     }
     with db_connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
