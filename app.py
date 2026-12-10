@@ -1879,6 +1879,7 @@ class SchoolPassApp:
             ('مركز التقارير والقوالب',self.report_center),
             ('المساعدة ودليل الاستخدام (F1)',self.show_help),
             ('تحليل الغياب والتأخر المتكرر',self.show_student_attention),
+            ('مقارنة فترتين وتقارير فصلية',self.show_period_comparison),
             ('سجل العمليات والتصفية',self.open_logs),
             ('الإحصائيات والرسوم',self.show_stats),
             ('التقارير الشهرية',self.monthly_report),
@@ -2476,6 +2477,66 @@ class SchoolPassApp:
         for row in rows:
             tree.insert('', END, values=values(row))
         ttk.Label(win, text=f'عدد الحالات: {len(rows)}', style='Status.TLabel').pack(fill=X, side='bottom')
+
+    def show_period_comparison(self):
+        today = date.today()
+        current_start = today.replace(day=1)
+        previous_end = current_start - timedelta(days=1)
+        previous_start = previous_end.replace(day=1)
+        win = Toplevel(self.root)
+        win.title('مقارنة فترتين — SchoolPass')
+        win.geometry('860x520')
+        win.minsize(680, 420)
+        win.transient(self.root)
+        top = ttk.Frame(win, padding=14)
+        top.pack(fill=X)
+        ttk.Label(top, text='مقارنة التقارير بين فترتين', style='Title.TLabel').pack(anchor=E)
+        ttk.Label(top, text='أدخل تاريخ البداية والنهاية لكل فترة بصيغة YYYY-MM-DD. المقارنة تشمل السجلات غير الملغاة.',
+                  style='Subtitle.TLabel', wraplength=820, justify='right').pack(anchor=E, pady=(3, 8))
+        a_start, a_end = StringVar(value=previous_start.isoformat()), StringVar(value=previous_end.isoformat())
+        b_start, b_end = StringVar(value=current_start.isoformat()), StringVar(value=today.isoformat())
+        def period_row(label, start_var, end_var):
+            row = ttk.Frame(top)
+            row.pack(fill=X, pady=3)
+            ttk.Label(row, text=label, width=14).pack(side=RIGHT)
+            ttk.Label(row, text='من').pack(side=RIGHT, padx=3)
+            ttk.Entry(row, textvariable=start_var, width=13, justify='center').pack(side=RIGHT, padx=3)
+            ttk.Label(row, text='إلى').pack(side=RIGHT, padx=3)
+            ttk.Entry(row, textvariable=end_var, width=13, justify='center').pack(side=RIGHT, padx=3)
+        period_row('الفترة الأولى', a_start, a_end)
+        period_row('الفترة الثانية', b_start, b_end)
+        columns = ('metric', 'a', 'b', 'delta')
+        tree = ttk.Treeview(win, columns=columns, show='headings', height=10)
+        for col, title, width in [('metric','المؤشر',280),('a','الفترة الأولى',150),
+                                  ('b','الفترة الثانية',150),('delta','الفرق (الثانية - الأولى)',180)]:
+            tree.heading(col, text=title)
+            tree.column(col, width=width, anchor=E)
+        scroll = ttk.Scrollbar(win, orient='vertical', command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        scroll.pack(side=LEFT, fill=Y, padx=(10, 0), pady=8)
+        tree.pack(side=RIGHT, fill=BOTH, expand=True, padx=10, pady=8)
+        status = DisplayStringVar(value='')
+        ttk.Label(win, textvariable=status, style='Status.TLabel').pack(fill=X, side='bottom')
+        def compare():
+            try:
+                result = core.compare_reporting_periods(a_start.get(), a_end.get(), b_start.get(), b_end.get())
+            except USER_ERRORS as exc:
+                show_error(win, 'تعذر مقارنة الفترتين', exc)
+                return
+            tree.delete(*tree.get_children())
+            first, second = result['period_a'], result['period_b']
+            metrics = [('إجمالي العمليات', first['permits'], second['permits']),
+                       ('عدد التلاميذ المختلفين', first['students'], second['students']),
+                       ('رخص التأخر', first['by_kind']['late'], second['by_kind']['late']),
+                       ('العودة بعد الغياب', first['by_kind']['absence_return'], second['by_kind']['absence_return']),
+                       ('الدخول الخاص', first['by_kind']['special_entry'], second['by_kind']['special_entry']),
+                       ('تصاريح الخروج', first['by_kind']['exit_permit'], second['by_kind']['exit_permit']),
+                       ('تسجيل العودة', first['by_kind']['exit_return'], second['by_kind']['exit_return'])]
+            for label, value_a, value_b in metrics:
+                tree.insert('', END, values=(label, value_a, value_b, f'{value_b - value_a:+d}'))
+            status.set(f"الأولى: {first['start']} إلى {first['end']} | الثانية: {second['start']} إلى {second['end']}")
+        ttk.Button(top, text='تنفيذ المقارنة', command=compare, style='Accent.TButton').pack(anchor=E, pady=(7, 0))
+        compare()
 
     def show_student_attention(self):
         win = Toplevel(self.root)
