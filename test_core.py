@@ -637,6 +637,19 @@ class TestDashboardInterventionsAndHealth(Base):
         self.assertEqual(interventions["unprinted_count"], 4)
         self.assertEqual(core.student_attention_report(date.today().strftime("%Y-%m"), 4, 3), [])
 
+    def test_guardian_summons_pdf_requires_threshold_and_is_audited(self):
+        dest = self.tmp / "guardian_summons.pdf"
+        with self.assertRaises(ValueError):
+            core.create_guardian_summons_pdf(dest, "T-001", self.admin)
+        for _ in range(3):
+            core.create_late_slip(self.s1, self.sup, "تأخر")
+        out = core.create_guardian_summons_pdf(dest, "T-001", self.admin)
+        self.assertTrue(out.exists())
+        self.assertGreater(out.stat().st_size, 1000)
+        with core.db_connect() as conn:
+            count = conn.execute("SELECT COUNT(*) FROM audit_logs WHERE action='إنشاء استدعاء ولي أمر'").fetchone()[0]
+        self.assertEqual(count, 1)
+
     def test_system_health_snapshot_is_read_only_and_checks_sqlite(self):
         before = core.DB_PATH.read_bytes()
         health = core.system_health_snapshot()
