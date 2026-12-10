@@ -3775,3 +3775,103 @@ def create_a4_two_record_sheet(record_ids: list[int]) -> Path:
     c.restoreState()
     c.save()
     return out
+
+
+def create_guardian_summons_pdf(dest_path, student_key: str, user_id, month: str | None = None) -> Path:
+    """Create an Arabic guardian summons for a pupil meeting the monthly attendance thresholds."""
+    actor = require_user(user_id)
+    month = month or date.today().strftime("%Y-%m")
+    if not re.fullmatch(r"\\d{4}-\\d{2}", month):
+        raise ValueError("صيغة الشهر غير صحيحة؛ استعمل YYYY-MM.")
+    try:
+        threshold = max(2, min(20, int(setting("late_alert_threshold", "3"))))
+    except (TypeError, ValueError):
+        threshold = 3
+    with db_connect() as conn:
+        student = conn.execute("SELECT * FROM students WHERE student_key=? AND active=1",
+                                (str(student_key),)).fetchone()
+        if not student:
+            raise ValueError("التلميذ غير موجود أو غير نشط.")
+        late_count = int(conn.execute("""
+            SELECT COUNT(*) FROM records WHERE student_key=? AND kind='late'
+              AND status<>'cancelled'
+              AND substr(COALESCE(NULLIF(issued_at,''),created_at),1,7)=?
+        """, (str(student_key), month)).fetchone()[0])
+        absence_rows = conn.execute("""
+            SELECT details_json FROM records WHERE student_key=? AND kind='absence_return'
+              AND status<>'cancelled'
+              AND substr(COALESCE(NULLIF(issued_at,''),created_at),1,7)=?
+            ORDER BY id DESC
+        """, (str(student_key), month)).fetchall()
+    absence_days = 0
+    guardian_name = ""
+    for row in absence_rows:
+        try:
+            details = json.loads(row["details_json"] or "{}")
+            absence_days += max(0, int(details.get("days_count", 0)))
+            if not guardian_name and details.get("guardian_name"):
+                guardian_name = str(details["guardian_name"]).strip()
+        except (TypeError, ValueError, json.JSONDecodeError):
+            continue
+    if late_count < threshold and absence_days < 3:
+        raise ValueError(f"لا يبلغ التلميذ عتبة الاستدعاء لهذا الشهر (التأخر: {late_count}/{threshold}؛ أيام الغياب: {absence_days}/3).")
+    from reportlab.pdfgen import canvas
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.units import mm
+    from reportlab.lib import colors
+    font = _font_setup()
+    out = Path(dest_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    page_w, page_h = A4
+    margin = 22 * mm
+    pdf = canvas.Canvas(str(out), pagesize=A4, pageCompression=1)
+    pdf.setTitle(f"استدعاء ولي أمر - {student['student_key']} - {month}")
+    pdf.setAuthor(APP_NAME)
+    visual = _arabic_visual
+    y = page_h - 18 * mm
+    pdf.setFillColor(colors.HexColor("#455A64"))
+    pdf.setFont(font, 9)
+    pdf.drawCentredString(page_w / 2, y, visual(MINISTRY_NAME))
+    y -= 10 * mm
+    pdf.setFillColor(colors.HexColor("#103E34"))
+    pdf.setFont(font, 15)
+    pdf.drawCentredString(page_w / 2, y, visual(setting("school_name", SCHOOL_NAME)))
+    y -= 8 * mm
+    pdf.setStrokeColor(colors.HexColor("#607D8B"))
+    pdf.line(margin, y, page_w - margin, y)
+    y -= 18 * mm
+    pdf.setFillColor(colors.black)
+    pdf.setFont(font, 17)
+    pdf.drawCentredString(page_w / 2, y, visual("استدعاء ولي أمر"))
+    y -= 16 * mm
+    pdf.setFont(font, 11)
+    pdf.drawRightString(page_w - margin, y, visual(f"التاريخ: {date.today().strftime('%Y-%m-%d')}"))
+    y -= 14 * mm
+    paragraphs = [
+        f"إلى السيد(ة): {guardian_name or 'ولي أمر التلميذ'} المحترم(ة)،",
+        f"يشرف إدارة المؤسسة أن تستدعيكم بخصوص متابعة الوضعية المدرسية للتلميذ(ة): {student_name(student)}.",
+        f"القسم: {student['class_name']}    |    رقم التعريف: {student['student_key']}",
+        f"خلال شهر {month} سُجلت المؤشرات التالية: {late_count} حالة تأخر، و{absence_days} يومًا من الغياب المسجل.",
+        "يرجى التقرب من إدارة المؤسسة في أقرب وقت ممكن للاطلاع على الوضعية وتقديم التوضيحات والوثائق اللازمة عند الاقتضاء.",
+        "يهدف هذا الاستدعاء إلى المتابعة والتواصل مع الأسرة، ولا يُعد حكمًا مسبقًا أو عقوبة.",
+        "وتفضلوا بقبول فائق الاحترام والتقدير.",
+    ]
+    pdf.setFont(font, 11)
+    for paragraph in paragraphs:
+        lines = _wrap_to_width(paragraph, font, 11, page_w - 2 * margin)
+        for line in lines:
+            pdf.drawRightString(page_w - margin, y, visual(line))
+            y -= 8 * mm
+        y -= 3 * mm
+    y -= 12 * mm
+    pdf.setFont(font, 10)
+    pdf.drawRightString(page_w - margin, y, visual("إمضاء وختم مدير المؤسسة"))
+    pdf.setStrokeColor(colors.HexColor("#607D8B"))
+    pdf.line(page_w - margin - 65 * mm, y - 22 * mm, page_w - margin, y - 22 * mm)
+    pdf.setFont(font, 8)
+    pdf.setFillColor(colors.HexColor("#607D8B"))
+    pdf.drawCentredString(page_w / 2, 10 * mm, visual(f"وثيقة داخلية — {APP_NAME} — {now_iso()}"))
+    pdf.save()
+    audit(actor["id"], "إنشاء استدعاء ولي أمر", "student", str(student["student_key"]),
+          f"الشهر {month}؛ تأخر {late_count}؛ غياب {absence_days}")
+    return out
