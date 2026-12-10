@@ -619,6 +619,20 @@ class TestDashboardInterventionsAndHealth(Base):
         self.assertEqual(summary["overdue"][0]["record_no"], permit["record_no"])
         self.assertEqual(core.dashboard_intervention_items(60)["overdue_count"], 0)
 
+    def test_student_attention_report_combines_repeated_lateness_and_absence_days(self):
+        for _ in range(3):
+            core.create_late_slip(self.s1, self.sup, "تأخر")
+        start = (date.today() - timedelta(days=2)).isoformat()
+        end = date.today().isoformat()
+        core.create_absence_return(self.s1, self.sup, start, end,
+                                   proof_method="other", other_reason="ظرف عائلي")
+        rows = core.student_attention_report(date.today().strftime("%Y-%m"), 3, 2)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["student_key"], "T-001")
+        self.assertEqual(rows[0]["late_count"], 3)
+        self.assertEqual(rows[0]["absence_days"], 2)
+        self.assertEqual(core.student_attention_report(date.today().strftime("%Y-%m"), 4, 3), [])
+
     def test_system_health_snapshot_is_read_only_and_checks_sqlite(self):
         before = core.DB_PATH.read_bytes()
         health = core.system_health_snapshot()
