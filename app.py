@@ -2122,16 +2122,6 @@ class SchoolPassApp:
         status.pack(fill=X, side='bottom')
         self.root.after_idle(lambda: self._adapt_dashboard_layout(self.content_frame.winfo_width()))
 
-    def _apply_main_tree_tags(self):
-        if not hasattr(self, 'tree'):
-            return
-        dark = core.setting('theme', 'light') == 'dark'
-        self.tree.tag_configure('late', background='#4A3D23' if dark else '#FFF8E8', foreground='#F4E8C8' if dark else '#1E2B25')
-        self.tree.tag_configure('absence', background='#253C4B' if dark else '#EEF7FF', foreground='#D8EAF5' if dark else '#1E2B25')
-        self.tree.tag_configure('exit', background='#263F34' if dark else '#F0F7F2', foreground='#D9EDE2' if dark else '#1E2B25')
-        self.tree.tag_configure('special', background='#4A302B' if dark else '#FFF1EC', foreground='#F6DDD6' if dark else '#4D271D')
-        self.tree.tag_configure('cancelled', foreground='#FF9C9C' if dark else '#A12D2D')
-
     def customize_dashboard(self):
         """Admin-only customization of shortcut order, visibility, labels and colors."""
         if self.current_user['role'] != 'admin':
@@ -2263,7 +2253,6 @@ class SchoolPassApp:
             selected = 'dark' if current != 'dark' else 'light'
             core.set_setting('theme', selected)
             make_style(self.root)
-            self._apply_main_tree_tags()
             self._apply_home_activity_tags()
             surface_background = '#17211E' if selected == 'dark' else core.get_theme_colors()[1]
             if hasattr(self, 'main_scroll'):
@@ -2315,54 +2304,6 @@ class SchoolPassApp:
         if not hasattr(self, '_main_sort_reverse'):
             self._main_sort_reverse = {}
         self._main_sort_reverse[column] = not reverse
-
-    def refresh_dashboard_chart(self):
-        if not hasattr(self, 'dashboard_chart'):
-            return
-        period = {'اليوم': 'day', 'الأسبوع': 'week', 'الشهر': 'month'}.get(self.chart_period_var.get(), 'week')
-        data = core.dashboard_series(period)
-        c = self.dashboard_chart
-        dark = core.setting('theme', 'light') == 'dark'
-        surface = '#22312C' if dark else '#FFFFFF'
-        axis = '#6A8176' if dark else '#D9E4DE'
-        grid = '#344A40' if dark else '#EDF2EF'
-        label_color = '#C2D0C8' if dark else '#667A73'
-        c.configure(background=surface)
-        c.delete('all')
-        c.update_idletasks()
-        width = max(440, c.winfo_width())
-        height = max(130, c.winfo_height())
-        left, right, top, bottom = 34, width-12, 10, height-25
-        c.create_line(left, top, left, bottom, fill=axis)
-        c.create_line(left, bottom, right, bottom, fill=axis)
-        names = [('late', 'تأخر', '#D7A33B'), ('absence_return', 'عودة بعد غياب', '#4A89B8'),
-                 ('special_entry', 'دخول خاص', '#B85A45'), ('exit_permit', 'خروج', '#2D8062'),
-                 ('exit_return', 'إثبات عودة', '#8A78B7')]
-        values = data['series']
-        maximum = max([1] + [v for arr in values.values() for v in arr])
-        n = len(data['labels'])
-        group_w = max(3, (right-left)/max(n, 1))
-        bar_w = max(1.5, min(8, group_w/(len(names)+1)))
-        for tick in range(4):
-            val = round(maximum*tick/3)
-            yy = bottom - (bottom-top)*tick/3
-            c.create_line(left, yy, right, yy, fill=grid)
-            c.create_text(left-7, yy, text=str(val), anchor='e', fill=label_color, font=(UI_FONT_FAMILY, 7))
-        for i, label in enumerate(data['labels']):
-            base_x = left + i*group_w + group_w/2
-            for j, (key, _title, color) in enumerate(names):
-                v = values[key][i]
-                bh = (bottom-top)*v/maximum
-                x = base_x + (j-(len(names)-1)/2)*bar_w - bar_w/2
-                if v:
-                    c.create_rectangle(x, bottom-bh, x+bar_w-1, bottom, fill=color, outline='')
-            if period == 'day' or n <= 7 or i % 5 == 0 or i == n-1:
-                c.create_text(base_x, bottom+12, text=label, fill=label_color, font=(UI_FONT_FAMILY, 7))
-        legend_x = right-6
-        for key, title, color in reversed(names):
-            c.create_rectangle(legend_x-72, 2, legend_x-64, 10, fill=color, outline='')
-            c.create_text(legend_x-77, 6, text=title, anchor='e', fill=label_color, font=(UI_FONT_FAMILY, 7))
-            legend_x -= 92
 
     def _apply_home_activity_tags(self):
         if not hasattr(self, 'home_activity_tree'):
@@ -2720,17 +2661,6 @@ class SchoolPassApp:
             return
         self.open_logs()
 
-    def clear_quick_search(self):
-        if hasattr(self, 'quick_search_var'):
-            self.quick_search_var.set('')
-        if getattr(self, '_record_filter_after_id', None) is not None:
-            try:
-                self.root.after_cancel(self._record_filter_after_id)
-            except Exception:
-                pass
-            self._record_filter_after_id = None
-        self._apply_record_filter()
-
     def _schedule_record_filter(self):
         """Filter cached records after a brief pause in typing."""
         if getattr(self, '_record_filter_after_id', None) is not None:
@@ -2765,29 +2695,6 @@ class SchoolPassApp:
         self.refresh_dashboard()
         self.refresh_home_activity()
 
-    def print_two_selected(self):
-        ids = [int(x) for x in self.tree.selection()]
-        if len(ids) != 2:
-            messagebox.showinfo('اختيار رخصتين', 'حدد رخصتي دخول مختلفتين من الجدول؛ ستظهر كل رخصة في نصف مستقل من ورقة A4. رخص الخروج تُطبع بالطريقة المعتادة بنسختي الحاجب والتلميذ.', parent=self.root)
-            return
-        try:
-            path = core.create_a4_two_record_sheet(ids)
-            records_to_audit = []
-            with db_connect() as conn:
-                conn.execute('BEGIN IMMEDIATE')
-                for rid in ids:
-                    row = conn.execute('SELECT record_no FROM records WHERE id=?', (rid,)).fetchone()
-                    if not row:
-                        raise ValueError('إحدى الرخصتين لم تعد موجودة.')
-                    conn.execute('UPDATE records SET printed_count=printed_count+1 WHERE id=?', (rid,))
-                    records_to_audit.append((rid, row['record_no']))
-            for rid, number in records_to_audit:
-                audit(self.current_user['id'], 'إعداد ورقة A4 لرخصة مستقلة', 'record', str(rid), number)
-            self._show_print_options(path, self.root, title='معاينة ورقة A4 — رخصتان مستقلتان')
-            self.refresh_records()
-        except USER_ERRORS as exc:
-            show_error(self.root, 'تعذر إعداد ورقة A4', exc)
-
     def selected_id(self):
         sel = self.tree.selection()
         return int(sel[0]) if sel else None
@@ -2797,16 +2704,6 @@ class SchoolPassApp:
         if not rid:
             messagebox.showinfo('اختر سجلًا', msg, parent=self.root)
         return rid
-
-    def open_selected_record(self, _event=None):
-        rid = self._need_selection()
-        if rid:
-            self.show_record(rid)
-
-    def reprint_selected(self):
-        rid = self._need_selection()
-        if rid:
-            self._reprint_by_id(rid, self.root)
 
     def show_record(self, record_id: int, offer_print: bool = False):
         row = record_by_id(record_id)
@@ -2947,11 +2844,6 @@ class SchoolPassApp:
             parent.destroy()
         messagebox.showinfo('تم الإلغاء', 'تم إلغاء السجل مع الاحتفاظ به وبأثر التدقيق.', parent=self.root)
 
-    def cancel_selected(self):
-        rid = self._need_selection('حدد السجل المراد إلغاؤه.')
-        if rid:
-            self._cancel_record(rid)
-
     def _return_exit(self, record_id, parent=None):
         try:
             slip = core.return_from_exit(record_id, self.current_user['id'])
@@ -2963,12 +2855,6 @@ class SchoolPassApp:
             parent.destroy()
         self.show_record(slip['id'], offer_print=True)
 
-    def return_selected_exit(self):
-        rid = self._need_selection('حدد تصريح الخروج أولًا.')
-        if rid:
-            self._return_exit(rid)
-
-    # ------------------------------------------------------------ students
     def manage_students(self):
         if self.current_user['role'] != 'admin':
             messagebox.showwarning('صلاحيات محدودة', 'إدارة قائمة التلاميذ واستيرادها متاحة لمدير النظام فقط.', parent=self.root)
