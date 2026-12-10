@@ -3046,6 +3046,47 @@ def _copy_db(src_path, dst_path) -> None:
         src.close()
 
 
+def system_health_snapshot() -> dict:
+    """Read-only local health summary; performs SQLite quick_check and verifies the newest backup."""
+    import shutil
+    db_size = DB_PATH.stat().st_size if DB_PATH.exists() else 0
+    with db_connect() as conn:
+        integrity = str(conn.execute("PRAGMA quick_check").fetchone()[0])
+        counts = {
+            "students": int(conn.execute("SELECT COUNT(*) FROM students").fetchone()[0]),
+            "records": int(conn.execute("SELECT COUNT(*) FROM records").fetchone()[0]),
+            "users": int(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]),
+        }
+    backup_dir = DATA_DIR / "backups"
+    backups = sorted(backup_dir.glob("automatic_*.sqlite3"),
+                     key=lambda path: path.stat().st_mtime, reverse=True) if backup_dir.exists() else []
+    latest_backup = str(backups[0]) if backups else ""
+    backup_ok = False
+    backup_error = ""
+    if backups:
+        try:
+            validate_database(backups[0])
+            backup_ok = True
+        except Exception as exc:
+            backup_error = str(exc)[:300]
+    try:
+        free_bytes = int(shutil.disk_usage(DATA_DIR).free)
+    except OSError:
+        free_bytes = 0
+    return {
+        "integrity": integrity,
+        "database_size": db_size,
+        "free_bytes": free_bytes,
+        "counts": counts,
+        "backup_count": len(backups),
+        "latest_backup": latest_backup,
+        "backup_ok": backup_ok,
+        "backup_error": backup_error,
+        "external_backup_error": setting("external_backup_last_error", ""),
+        "data_dir": str(DATA_DIR),
+    }
+
+
 def backup_database(dest_path, user_id) -> Path:
     """Consistent online backup, verified (integrity + schema) before it replaces the destination."""
     admin = require_admin(user_id)
