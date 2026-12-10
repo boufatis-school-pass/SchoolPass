@@ -80,13 +80,19 @@ class MainScrollTests(unittest.TestCase):
         with core.db_connect() as conn:
             user = conn.execute("SELECT * FROM users WHERE id=?", (admin_id,)).fetchone()
         _ROOT.geometry("1180x700")
+        _ROOT.deiconify()
+        _ROOT.update_idletasks()
         ui = app.SchoolPassApp(_ROOT, user)
         try:
+            _ROOT.update()
             ui.open_logs()
             for _ in range(20):
                 _ROOT.update()
             win = [w for w in _ROOT.winfo_children() if isinstance(w, Toplevel)][-1]
-            win.geometry("1300x700"); win.update()
+            win.geometry("1300x700")
+            for _ in range(5):
+                win.update_idletasks()
+                _ROOT.update()
             buttons = []
             def walk(widget):
                 for child in widget.winfo_children():
