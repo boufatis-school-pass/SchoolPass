@@ -1784,6 +1784,11 @@ def dashboard_intervention_items(overdue_minutes: int | None = None) -> dict:
         except (TypeError, ValueError):
             overdue_minutes = 30
     overdue_minutes = max(5, min(240, int(overdue_minutes)))
+    try:
+        late_threshold = max(2, min(20, int(setting("late_alert_threshold", "3"))))
+    except (TypeError, ValueError):
+        late_threshold = 3
+    month = date.today().strftime("%Y-%m")
     with db_connect() as conn:
         rows = conn.execute("""
             SELECT id, record_no, student_name, class_name,
@@ -1792,6 +1797,23 @@ def dashboard_intervention_items(overdue_minutes: int | None = None) -> dict:
             WHERE kind='exit_permit' AND status='valid'
             ORDER BY issued ASC, id ASC
         """).fetchall()
+        unprinted = conn.execute("""
+            SELECT id, record_no, student_name, class_name, kind,
+                   COALESCE(NULLIF(issued_at,''), created_at) AS issued
+            FROM records
+            WHERE kind IN ('late','absence_return','special_entry','exit_permit')
+              AND status<>'cancelled' AND COALESCE(printed_count,0)=0
+            ORDER BY issued DESC, id DESC LIMIT 200
+        """).fetchall()
+        repeated_late = conn.execute("""
+            SELECT student_key, student_name, class_name, COUNT(*) AS late_count
+            FROM records
+            WHERE kind='late' AND status<>'cancelled'
+              AND substr(COALESCE(NULLIF(issued_at,''),created_at),1,7)=?
+            GROUP BY student_key, student_name, class_name
+            HAVING COUNT(*)>=?
+            ORDER BY late_count DESC, class_name, student_name LIMIT 100
+        """, (month, late_threshold)).fetchall()
     now = datetime.now()
     items = []
     overdue = []
@@ -1810,7 +1832,10 @@ def dashboard_intervention_items(overdue_minutes: int | None = None) -> dict:
         if item["is_overdue"]:
             overdue.append(item)
     return {"open_count": len(items), "overdue_count": len(overdue),
-            "overdue_minutes": overdue_minutes, "items": items, "overdue": overdue}
+            "overdue_minutes": overdue_minutes, "items": items, "overdue": overdue,
+            "unprinted_count": len(unprinted), "unprinted": [dict(row) for row in unprinted],
+            "repeated_late_count": len(repeated_late), "repeated_late": [dict(row) for row in repeated_late],
+            "late_threshold": late_threshold}
 
 
 def dashboard_detail_records(key: str, today: date | None = None) -> list[dict]:
