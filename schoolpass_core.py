@@ -1151,6 +1151,45 @@ def update_student_as(actor, student_id: int, fields: dict) -> sqlite3.Row:
                       f"{old['student_key']}: {student_name(old)} → {clean['first_name']} {clean['last_name']}؛ القسم: {clean['class_name']}"))
         return conn.execute("SELECT * FROM students WHERE id=?", (int(student_id),)).fetchone()
 
+def compare_reporting_periods(start_a: str, end_a: str, start_b: str, end_b: str) -> dict:
+    """Compare operational record counts and unique pupils across two inclusive date ranges."""
+    def validate_range(start: str, end: str) -> tuple[str, str]:
+        try:
+            first = date.fromisoformat(str(start).strip())
+            last = date.fromisoformat(str(end).strip())
+        except (TypeError, ValueError) as exc:
+            raise ValueError("أدخل التواريخ بصيغة YYYY-MM-DD.") from exc
+        if last < first:
+            raise ValueError("تاريخ نهاية الفترة يجب ألا يسبق تاريخ بدايتها.")
+        if (last - first).days > 3660:
+            raise ValueError("الفترة طويلة جدًا؛ الحد الأقصى عشر سنوات.")
+        return first.isoformat(), last.isoformat()
+    a1, a2 = validate_range(start_a, end_a)
+    b1, b2 = validate_range(start_b, end_b)
+    issue = "COALESCE(NULLIF(issued_at,''),created_at)"
+    kinds = ("late", "absence_return", "special_entry", "exit_permit", "exit_return")
+    def aggregate(first: str, last: str) -> dict:
+        with db_connect() as conn:
+            rows = conn.execute(f"""
+                SELECT kind, COUNT(*) AS permits, COUNT(DISTINCT student_key) AS students
+                FROM records
+                WHERE substr({issue},1,10)>=? AND substr({issue},1,10)<=?
+                  AND kind IN ({','.join('?' for _ in kinds)}) AND status<>'cancelled'
+                GROUP BY kind
+            """, (first, last, *kinds)).fetchall()
+            totals = conn.execute(f"""
+                SELECT COUNT(*) AS permits, COUNT(DISTINCT student_key) AS students
+                FROM records WHERE substr({issue},1,10)>=? AND substr({issue},1,10)<=?
+                  AND kind IN ({','.join('?' for _ in kinds)}) AND status<>'cancelled'
+            """, (first, last, *kinds)).fetchone()
+        by_kind = {kind: 0 for kind in kinds}
+        for row in rows:
+            by_kind[row["kind"]] = int(row["permits"])
+        return {"start": first, "end": last, "permits": int(totals["permits"]),
+                "students": int(totals["students"]), "by_kind": by_kind}
+    return {"period_a": aggregate(a1, a2), "period_b": aggregate(b1, b2)}
+
+
 def student_attention_report(month: str | None = None, min_lates: int = 3,
                             min_absence_days: int = 3) -> list[dict]:
     """Summarize recurring lateness and recorded absence days for a month."""
