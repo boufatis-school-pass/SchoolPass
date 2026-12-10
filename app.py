@@ -877,7 +877,8 @@ class LoginDialog:
             audit(user['id'], 'تسجيل الدخول' if not lock_mode else 'فتح الجلسة بعد القفل', 'user', user['id'], user['username'])
             win.destroy()
         ttk.Button(win, text='دخول', command=login, style='Accent.TButton').pack(pady=10)
-        ttk.Button(win, text='نسيت كلمة مرور المدير؟', command=lambda: RecoveryDialog(win)).pack(pady=2)
+        if not lock_mode:
+            ttk.Button(win, text='نسيت كلمة مرور المدير؟', command=lambda: RecoveryDialog(win)).pack(pady=2)
         pass_entry.bind('<Return>', lambda _e: login())
         (pass_entry if self.username.get() else user_entry).focus_set()
         root.wait_window(win)
@@ -1757,7 +1758,6 @@ class SchoolPassApp:
                 pass
         finally:
             self._critical_operation = False
-            self.last_activity = time.time()
         self.root.after(60 * 60 * 1000, self.periodic_backup)
 
     def touch(self, _event=None):
