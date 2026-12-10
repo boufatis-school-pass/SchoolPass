@@ -1879,6 +1879,7 @@ class SchoolPassApp:
                 ('النسخ الاحتياطي والاستعادة',self.backup_db),
                 ('إعدادات المؤسسة والطباعة',self.settings_dialog),
                 ('سجل التدقيق',self.audit_view),
+                ('صحة النظام',self.show_system_health),
             ])
         ttk.Frame(sidebar, style='Sidebar.TFrame').pack(fill=BOTH, expand=True)
         ttk.Label(sidebar, text=f'الإصدار الرسمي {APP_VERSION}', style='SidebarSub.TLabel').pack(anchor=E, padx=16, pady=14)
@@ -2055,6 +2056,16 @@ class SchoolPassApp:
                     clickable.bind('<Button-1>', lambda _e, metric=detail_keys[key]: self.open_dashboard_details(metric))
                     try: clickable.configure(cursor='hand2')
                     except Exception: pass
+
+        intervention = ttk.Frame(content, style='Surface.TFrame', padding=(15, 10))
+        intervention.pack(fill=X, padx=18, pady=(2, 8))
+        intervention_head = ttk.Frame(intervention, style='Surface.TFrame')
+        intervention_head.pack(fill=X)
+        ttk.Label(intervention_head, text='حالات تحتاج تدخلاً', style='Section.TLabel').pack(side=RIGHT)
+        ttk.Button(intervention_head, text='عرض حالات الخروج', command=self.show_open_exits).pack(side=LEFT)
+        self.intervention_text = DisplayStringVar(value='جارٍ فحص الحالات المفتوحة...')
+        ttk.Label(intervention, textvariable=self.intervention_text, style='Subtitle.TLabel',
+                  justify='right', wraplength=900).pack(fill=X, anchor=E, pady=(5, 0))
 
         activity = ttk.Frame(content, style='Surface.TFrame', padding=(15, 12))
         activity.pack(fill=X, padx=18, pady=(3, 12))
@@ -2388,6 +2399,19 @@ class SchoolPassApp:
         """Refresh only the live KPI cards and the compact operational status line."""
         metrics = core.dashboard_metrics()
         today = metrics['today']
+        intervention = core.dashboard_intervention_items()
+        if hasattr(self, 'intervention_text'):
+            if intervention['overdue_count']:
+                self.intervention_text.set(
+                    f"تنبيه: {intervention['overdue_count']} تصريح خروج تجاوز مدة {intervention['overdue_minutes']} دقيقة دون تسجيل العودة. "
+                    f"إجمالي الحالات المفتوحة: {intervention['open_count']}."
+                )
+            elif intervention['open_count']:
+                self.intervention_text.set(
+                    f"توجد {intervention['open_count']} حالة خروج مفتوحة، ولم تتجاوز أيٌّ منها مدة التنبيه المحددة ({intervention['overdue_minutes']} دقيقة)."
+                )
+            else:
+                self.intervention_text.set('لا توجد حالات خروج مفتوحة تحتاج إلى متابعة حاليًا.')
         values = {
             'students': metrics['students_active'],
             'today_entry': today['entry_students'],
@@ -2457,6 +2481,51 @@ class SchoolPassApp:
             show_error(self.root, 'تعذر إنشاء التقرير اليومي', exc)
             return
         self._show_print_options(out, self.root, title='التقرير اليومي — ورقة A4 للمدير')
+
+    def show_system_health(self):
+        if self.current_user['role'] != 'admin':
+            return
+        win = Toplevel(self.root)
+        win.title('صحة النظام — SchoolPass')
+        win.geometry('760x540')
+        win.minsize(620, 440)
+        win.transient(self.root)
+        body = ttk.Frame(win, padding=18)
+        body.pack(fill=BOTH, expand=True)
+        ttk.Label(body, text='صحة النظام', style='Title.TLabel').pack(anchor=E)
+        ttk.Label(body, text='فحص محلي للقاعدة والنسخ الاحتياطية ومساحة القرص؛ لا يحتاج إلى إنترنت.',
+                  style='Subtitle.TLabel', wraplength=680, justify='right').pack(anchor=E, pady=(3, 12))
+        report = ttk.Frame(body, style='Surface.TFrame', padding=12)
+        report.pack(fill=BOTH, expand=True)
+        result_text = DisplayStringVar(value='اضغط «إجراء الفحص» لقراءة حالة النظام.')
+        ttk.Label(report, textvariable=result_text, justify='right', anchor='ne',
+                  wraplength=660).pack(fill=BOTH, expand=True, anchor=E)
+        def run_check():
+            try:
+                data = core.system_health_snapshot()
+                integrity_label = 'سليم' if data['integrity'].lower() == 'ok' else data['integrity']
+                backup_label = 'سليم وتم التحقق منه' if data['backup_ok'] else ('لا توجد نسخة احتياطية' if not data['latest_backup'] else 'تعذر التحقق')
+                free_mb = data['free_bytes'] / (1024 * 1024)
+                db_mb = data['database_size'] / (1024 * 1024)
+                lines = [
+                    f"سلامة قاعدة البيانات: {integrity_label}",
+                    f"حجم قاعدة البيانات: {db_mb:.2f} MB",
+                    f"المساحة الحرة على القرص: {free_mb:.0f} MB",
+                    f"عدد التلاميذ: {data['counts']['students']} | السجلات: {data['counts']['records']} | المستخدمون: {data['counts']['users']}",
+                    f"عدد النسخ اليومية: {data['backup_count']}",
+                    f"آخر نسخة احتياطية: {data['latest_backup'] or 'غير متوفرة'}",
+                    f"حالة آخر نسخة: {backup_label}",
+                    f"مجلد البيانات: {data['data_dir']}",
+                    f"حالة النسخ الخارجي: {data['external_backup_error'] or 'لا توجد أخطاء مسجلة'}",
+                ]
+                if data['backup_error']:
+                    lines.append(f"تفاصيل فشل النسخة: {data['backup_error']}")
+                result_text.set('\n'.join(lines))
+            except Exception as exc:
+                result_text.set(f"تعذر إكمال الفحص: {exc}")
+        ttk.Button(body, text='إجراء الفحص الآن', command=run_check,
+                   style='Accent.TButton').pack(anchor=E, pady=(12, 0))
+        run_check()
 
     def show_open_exits(self):
         with db_connect() as conn:
@@ -3614,6 +3683,7 @@ class SchoolPassApp:
         late_threshold = StringVar(value=core.setting('late_alert_threshold', '3'))
         auto_lock_enabled = BooleanVar(value=core.setting('auto_lock_enabled', '1') != '0')
         auto_lock_minutes = StringVar(value=core.setting('auto_lock_minutes', '10'))
+        overdue_return_minutes = StringVar(value=core.setting('overdue_return_minutes', '30'))
         rtl_enabled = BooleanVar(value=True)
         ttk.Label(form, text='اسم المؤسسة على الوصول والتصاريح:').pack(anchor=E)
         ttk.Entry(form, textvariable=name, justify='right').pack(fill=X, pady=6)
@@ -3658,6 +3728,9 @@ class SchoolPassApp:
         ttk.Button(form, text='استعادة الألوان الافتراضية', command=reset_theme).pack(anchor=E, pady=4)
         ttk.Label(form, text='حد إنذار التأخر المتكرر خلال الشهر (2–20):').pack(anchor=E, pady=(10, 0))
         ttk.Entry(form, textvariable=late_threshold, justify='center', width=8).pack(anchor=E, pady=3)
+        ttk.Label(form, text='تنبيه تأخر عودة التلميذ:', style='Title.TLabel').pack(anchor=E, pady=(14, 4))
+        ttk.Label(form, text='اعتبار تصريح الخروج متأخرًا بعد (5 إلى 240 دقيقة):').pack(anchor=E)
+        ttk.Entry(form, textvariable=overdue_return_minutes, justify='center', width=8).pack(anchor=E, pady=3)
         ttk.Label(form, text='حماية الجلسة من ترك الحاسوب مفتوحًا:', style='Title.TLabel').pack(anchor=E, pady=(14, 4))
         ttk.Checkbutton(form, text='تفعيل القفل التلقائي (موصى به)', variable=auto_lock_enabled).pack(anchor=E, pady=3)
         lock_row = ttk.Frame(form)
@@ -3680,7 +3753,7 @@ class SchoolPassApp:
             try:
                 core.save_preferences_as(self.current_user['id'], name.get(), primary.get(), secondary.get(),
                     late_threshold.get(), backup_path.get(), rtl_enabled.get(),
-                    auto_lock_enabled.get(), auto_lock_minutes.get())
+                    auto_lock_enabled.get(), auto_lock_minutes.get(), overdue_return_minutes.get())
             except USER_ERRORS as exc:
                 show_error(win, 'تعذر الحفظ', exc)
                 return
