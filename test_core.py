@@ -609,10 +609,9 @@ class TestRecords(Base):
 
 class TestDashboardInterventionsAndHealth(Base):
     def test_overdue_exit_intervention_uses_configured_threshold(self):
-        permit = self.permit()
         old_time = (datetime.now() - timedelta(minutes=45)).isoformat(timespec="seconds")
-        with core.db_connect() as conn:
-            conn.execute("UPDATE records SET issued_at=? WHERE id=?", (old_time, permit["id"]))
+        with mock.patch.object(core, "now_iso", return_value=old_time):
+            permit = self.permit()
         summary = core.dashboard_intervention_items(30)
         self.assertEqual(summary["open_count"], 1)
         self.assertEqual(summary["overdue_count"], 1)
