@@ -2416,23 +2416,17 @@ class SchoolPassApp:
         today = metrics['today']
         intervention = core.dashboard_intervention_items()
         if hasattr(self, 'intervention_text'):
-            if intervention['overdue_count']:
-                self.intervention_text.set(
-                    f"تنبيه: {intervention['overdue_count']} تصريح خروج تجاوز مدة {intervention['overdue_minutes']} دقيقة دون تسجيل العودة. "
-                    f"إجمالي الحالات المفتوحة: {intervention['open_count']}."
-                )
-            elif intervention['open_count']:
-                exit_text = f"توجد {intervention['open_count']} حالة خروج مفتوحة، ولم تتجاوز أيٌّ منها مدة التنبيه المحددة ({intervention['overdue_minutes']} دقيقة)."
-                self.intervention_text.set(exit_text + f" | رخص غير مطبوعة: {intervention['unprinted_count']} | تلاميذ بتأخر متكرر: {intervention['repeated_late_count']}.")
-            else:
-                self.intervention_text.set(
-                    f"لا توجد حالات خروج مفتوحة متأخرة. رخص غير مطبوعة: {intervention['unprinted_count']} | "
-                    f"تلاميذ بتأخر متكرر: {intervention['repeated_late_count']}."
-                )
-            if intervention['overdue_count']:
-                self.intervention_text.set(
-                    self.intervention_text.get() + f" | خروج متأخر: {intervention['overdue_count']}."
-                )
+            exit_status = (
+                f"خروج متأخر: {intervention['overdue_count']} من أصل {intervention['open_count']} حالة مفتوحة "
+                f"(حد التنبيه {intervention['overdue_minutes']} دقيقة)"
+                if intervention['overdue_count'] else
+                f"لا يوجد خروج تجاوز حد التنبيه ({intervention['overdue_minutes']} دقيقة)"
+            )
+            self.intervention_text.set(
+                f"{exit_status} | رخص غير مطبوعة: {intervention['unprinted_count']} | "
+                f"تلاميذ بتأخر متكرر: {intervention['repeated_late_count']} "
+                f"(الحد {intervention['late_threshold']} مرات هذا الشهر)."
+            )
         values = {
             'students': metrics['students_active'],
             'today_entry': today['entry_students'],
@@ -2659,6 +2653,7 @@ class SchoolPassApp:
                 free_mb = data['free_bytes'] / (1024 * 1024)
                 db_mb = data['database_size'] / (1024 * 1024)
                 lines = [
+                    f"إصدار البرنامج: {data['app_version']}",
                     f"سلامة قاعدة البيانات: {integrity_label}",
                     f"حجم قاعدة البيانات: {db_mb:.2f} MB",
                     f"المساحة الحرة على القرص: {free_mb:.0f} MB",
