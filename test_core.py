@@ -217,6 +217,63 @@ class TestSecurityAndPermissions(Base):
         self.assertIn("15", str(cm.exception))
 
 
+    def test_authenticate_persists_progressive_lockout_deadlines(self):
+        for index in range(5):
+            user, _message = core.authenticate("sup1", f"wrong-{index}")
+            self.assertIsNone(user)
+        with core.db_connect() as conn:
+            first_deadline = conn.execute("SELECT lock_until FROM users WHERE username='sup1'").fetchone()[0]
+        self.assertGreaterEqual(first_deadline - core.time.time(), 29)
+        self.assertLessEqual(first_deadline - core.time.time(), 30)
+        with core.db_connect() as conn:
+            conn.execute("UPDATE users SET lock_until=0 WHERE username='sup1'")
+        user, _message = core.authenticate("sup1", "wrong-sixth")
+        self.assertIsNone(user)
+        with core.db_connect() as conn:
+            second_deadline = conn.execute("SELECT lock_until FROM users WHERE username='sup1'").fetchone()[0]
+        self.assertGreaterEqual(second_deadline - core.time.time(), 59)
+        self.assertLessEqual(second_deadline - core.time.time(), 60)
+        with core.db_connect() as conn:
+            conn.execute("UPDATE users SET lock_until=0 WHERE username='sup1'")
+        user, _message = core.authenticate("sup1", "wrong-seventh")
+        self.assertIsNone(user)
+        with core.db_connect() as conn:
+            third_deadline = conn.execute("SELECT lock_until FROM users WHERE username='sup1'").fetchone()[0]
+        self.assertGreaterEqual(third_deadline - core.time.time(), 119)
+        self.assertLessEqual(third_deadline - core.time.time(), 120)
+
+    def test_login_lockout_uses_progressive_30_60_120_second_delays(self):
+        self.assertEqual(core.login_lock_delay_seconds(0), 0)
+        self.assertEqual(core.login_lock_delay_seconds(4), 0)
+        self.assertEqual(core.login_lock_delay_seconds(5), 30)
+        self.assertEqual(core.login_lock_delay_seconds(6), 60)
+        self.assertEqual(core.login_lock_delay_seconds(7), 120)
+        self.assertEqual(core.login_lock_delay_seconds(20), 120)
+
+    def test_idle_lock_timeout_defaults_clamps_and_can_be_disabled(self):
+        self.assertEqual(core.idle_lock_timeout_seconds(), 600)
+        core.set_setting("auto_lock_minutes", "999")
+        self.assertEqual(core.idle_lock_timeout_seconds(), 7200)
+        core.set_setting("auto_lock_minutes", "invalid")
+        self.assertEqual(core.idle_lock_timeout_seconds(), 600)
+        core.set_setting("auto_lock_enabled", "0")
+        self.assertIsNone(core.idle_lock_timeout_seconds())
+
+    def test_idle_lock_preferences_are_validated_and_audited_without_schema_change(self):
+        before = core.setting("schema_version")
+        core.save_preferences_as(self.admin, "ثانوية تجريبية", "#185A8D", "#F2F5F9",
+                                 3, "", True, True, 10)
+        self.assertEqual(core.setting("auto_lock_enabled"), "1")
+        self.assertEqual(core.setting("auto_lock_minutes"), "10")
+        self.assertEqual(core.setting("schema_version"), before)
+        with core.db_connect() as conn:
+            actions = [row[0] for row in conn.execute(
+                "SELECT action FROM audit_logs WHERE target_id IN ('auto_lock_enabled','auto_lock_minutes')")]
+        self.assertGreaterEqual(len(actions), 2)
+        with self.assertRaises(ValueError):
+            core.save_preferences_as(self.admin, "ثانوية تجريبية", "#185A8D", "#F2F5F9",
+                                     3, "", True, True, 0)
+
 class TestDatabaseIntegrity(Base):
     def test_records_cannot_be_deleted_or_rewritten_even_with_raw_sql(self):
         r = core.create_late_slip(self.s1, self.sup, "حافلة")
@@ -549,6 +606,77 @@ class TestRecords(Base):
                 core.return_from_exit(p2["id"], self.sup)
         self.assertEqual(core.record_by_id(p2["id"])["status"], "valid")
 
+
+class TestDashboardInterventionsAndHealth(Base):
+    def test_overdue_exit_intervention_uses_configured_threshold(self):
+        old_time = (datetime.now() - timedelta(minutes=45)).isoformat(timespec="seconds")
+        with mock.patch.object(core, "now_iso", return_value=old_time):
+            permit = self.permit()
+        summary = core.dashboard_intervention_items(30)
+        self.assertEqual(summary["open_count"], 1)
+        self.assertEqual(summary["overdue_count"], 1)
+        self.assertEqual(summary["overdue"][0]["record_no"], permit["record_no"])
+        self.assertEqual(summary["unprinted_count"], 1)
+        self.assertEqual(core.dashboard_intervention_items(60)["overdue_count"], 0)
+
+    def test_student_attention_report_combines_repeated_lateness_and_absence_days(self):
+        for _ in range(3):
+            core.create_late_slip(self.s1, self.sup, "تأخر")
+        start = (date.today() - timedelta(days=2)).isoformat()
+        end = date.today().isoformat()
+        core.create_absence_return(self.s1, self.sup, start, end,
+                                   proof_method="other", other_reason="ظرف عائلي")
+        rows = core.student_attention_report(date.today().strftime("%Y-%m"), 3, 2)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["student_key"], "T-001")
+        self.assertEqual(rows[0]["late_count"], 3)
+        self.assertEqual(rows[0]["absence_days"], 2)
+        interventions = core.dashboard_intervention_items()
+        self.assertEqual(interventions["repeated_late_count"], 1)
+        self.assertEqual(interventions["unprinted_count"], 4)
+        self.assertEqual(core.student_attention_report(date.today().strftime("%Y-%m"), 4, 3), [])
+
+    def test_period_comparison_counts_each_inclusive_range(self):
+        with mock.patch.object(core, "now_iso", return_value="2026-01-10T08:00:00"):
+            first_a = core.create_late_slip(self.s1, self.sup, "تأخر")
+        with mock.patch.object(core, "now_iso", return_value="2026-01-20T08:00:00"):
+            second_a = core.create_late_slip(self.s2, self.sup, "تأخر")
+        with mock.patch.object(core, "now_iso", return_value="2026-02-10T08:00:00"):
+            first_b = core.create_late_slip(self.s1, self.sup, "تأخر")
+        result = core.compare_reporting_periods("2026-01-01", "2026-01-31",
+                                                "2026-02-01", "2026-02-28")
+        self.assertEqual(result["period_a"]["permits"], 2)
+        self.assertEqual(result["period_a"]["students"], 2)
+        self.assertEqual(result["period_a"]["by_kind"]["late"], 2)
+        self.assertEqual(result["period_b"]["permits"], 1)
+        self.assertEqual(result["period_b"]["students"], 1)
+        with self.assertRaises(ValueError):
+            core.compare_reporting_periods("2026-02-01", "2026-01-01",
+                                           "2026-02-01", "2026-02-28")
+
+    def test_guardian_summons_pdf_requires_threshold_and_is_audited(self):
+        dest = self.tmp / "guardian_summons.pdf"
+        with self.assertRaises(ValueError):
+            core.create_guardian_summons_pdf(dest, "T-001", self.admin)
+        for _ in range(3):
+            core.create_late_slip(self.s1, self.sup, "تأخر")
+        out = core.create_guardian_summons_pdf(dest, "T-001", self.admin)
+        self.assertTrue(out.exists())
+        self.assertGreater(out.stat().st_size, 1000)
+        with core.db_connect() as conn:
+            count = conn.execute("SELECT COUNT(*) FROM audit_logs WHERE action='إنشاء استدعاء ولي أمر'").fetchone()[0]
+        self.assertEqual(count, 1)
+
+    def test_system_health_snapshot_is_read_only_and_checks_sqlite(self):
+        before = core.DB_PATH.read_bytes()
+        health = core.system_health_snapshot()
+        after = core.DB_PATH.read_bytes()
+        self.assertEqual(before, after)
+        self.assertEqual(health["integrity"].lower(), "ok")
+        self.assertEqual(health["counts"]["students"], 2)
+        self.assertEqual(health["counts"]["users"], 2)
+        self.assertEqual(health["backup_count"], 0)
+        self.assertFalse(health["backup_ok"])
 
 class TestStatsAndExport(Base):
     def test_stats_exclude_cancelled_and_reprints(self):

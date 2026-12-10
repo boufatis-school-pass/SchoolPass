@@ -1,5 +1,5 @@
 #define MyAppName "SchoolPass"
-#define MyAppVersion "4.9.9"
+#define MyAppVersion "4.10.0"
 #define MyAppPublisher "SchoolPass"
 
 [Setup]

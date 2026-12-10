@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 APP_NAME = "SchoolPass"
-APP_VERSION = "4.9.9"
+APP_VERSION = "4.10.0"
 SCHOOL_NAME = "ثانوية المجاهد بسجراري لخضر بوفاطيس"
 MINISTRY_NAME = "الجمهورية الجزائرية الديمقراطية الشعبية — وزارة التربية الوطنية"
 QR_VALIDITY_HOURS = 2
@@ -427,6 +427,17 @@ def set_setting(key: str, value: str) -> None:
                      "ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value", (key, value))
 
 
+def idle_lock_timeout_seconds() -> int | None:
+    """Return the configured idle timeout in seconds, or None when the feature is disabled."""
+    if setting("auto_lock_enabled", "1") != "1":
+        return None
+    try:
+        minutes = int(setting("auto_lock_minutes", "10"))
+    except (TypeError, ValueError):
+        minutes = 10
+    return max(1, min(120, minutes)) * 60
+
+
 def audit(user_id: int | None, action: str, target_type: str = "", target_id="", description: str = "") -> None:
     with db_connect() as conn:
         conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
@@ -523,6 +534,14 @@ def set_user_active_as(actor, target_id: int, active: bool) -> None:
     audit(admin["id"], "تغيير حالة حساب", "user", target["id"], "نشط" if active else "موقوف")
 
 
+def login_lock_delay_seconds(failed_count: int) -> int:
+    """Progressive account lockout after five consecutive failures: 30, 60, then 120 seconds."""
+    failures = max(0, int(failed_count))
+    if failures < 5:
+        return 0
+    return min(120, 30 * (2 ** min(failures - 5, 2)))
+
+
 def authenticate(username: str, password: str) -> tuple[sqlite3.Row | None, str]:
     note = None  # (user_id, action, description) written after the transaction closes
     result: tuple[sqlite3.Row | None, str]
@@ -532,18 +551,23 @@ def authenticate(username: str, password: str) -> tuple[sqlite3.Row | None, str]
             return None, "اسم المستخدم أو كلمة المرور غير صحيحة."
         if not user["active"]:
             return None, "هذا الحساب موقوف. راجع مدير النظام."
-        if user["lock_until"] > time.time():
-            remaining = int(user["lock_until"] - time.time())
-            return None, f"الحساب مقفل مؤقتًا بسبب محاولات الدخول الفاشلة. حاول بعد {max(1, remaining // 60 + 1)} دقيقة."
+        now = time.time()
+        if user["lock_until"] > now:
+            remaining = max(1, int(user["lock_until"] - now + 0.999))
+            return None, f"الحساب مقفل مؤقتًا بسبب محاولات الدخول الفاشلة. حاول بعد {remaining} ثانية."
         if verify_password(password, user["salt"], user["password_hash"]):
             conn.execute("UPDATE users SET failed_count=0,lock_until=0 WHERE id=?", (user["id"],))
             return user, ""
         failed = int(user["failed_count"]) + 1
-        lock_until = time.time() + 300 if failed >= 5 else 0
+        delay = login_lock_delay_seconds(failed)
+        lock_until = now + delay if delay else 0
         conn.execute("UPDATE users SET failed_count=?,lock_until=? WHERE id=?", (failed, lock_until, user["id"]))
-        note = (user["id"], "فشل تسجيل الدخول", f"المحاولة {failed}" + ("؛ قُفل الحساب 5 دقائق" if failed >= 5 else ""))
-        result = (None, "تجاوزت عدد محاولات الدخول المسموح. تم قفل الحساب لمدة 5 دقائق." if failed >= 5
-                  else f"اسم المستخدم أو كلمة المرور غير صحيحة. المحاولة {failed} من 5.")
+        note = (user["id"], "فشل تسجيل الدخول",
+                f"المحاولة {failed}" + (f"؛ قُفل الحساب {delay} ثانية" if delay else ""))
+        if delay:
+            result = (None, f"تجاوزت عدد محاولات الدخول المسموح. تم قفل الحساب لمدة {delay} ثانية.")
+        else:
+            result = (None, f"اسم المستخدم أو كلمة المرور غير صحيحة. المحاولة {failed} من 5.")
     if note:
         audit(note[0], note[1], "user", note[0], note[2])
     return result
@@ -1053,8 +1077,12 @@ def validate_workstation_clock(conn: sqlite3.Connection | None = None, current: 
         latest = db.execute("SELECT MAX(COALESCE(NULLIF(issued_at,''),created_at)) FROM records").fetchone()[0]
         if latest:
             try:
-                latest_dt = datetime.strptime(str(latest)[:19], "%Y-%m-%d %H:%M:%S")
-            except ValueError:
+                # Accept both legacy SQLite timestamps ("YYYY-MM-DD HH:MM:SS")
+                # and ISO-8601 timestamps emitted by now_iso ("YYYY-MM-DDTHH:MM:SS").
+                latest_dt = datetime.fromisoformat(str(latest).strip().replace("Z", "+00:00"))
+                if latest_dt.tzinfo is not None:
+                    latest_dt = latest_dt.astimezone().replace(tzinfo=None)
+            except (TypeError, ValueError):
                 raise ValueError("تعذر التحقق من آخر توقيت محفوظ. راجع قاعدة البيانات قبل إصدار رخصة جديدة.")
             if latest_dt > now + timedelta(minutes=5):
                 raise ValueError("ساعة الحاسوب أقدم من توقيت عملية مسجلة سابقًا. صحّح ساعة Windows ومزامنتها قبل إصدار رخصة جديدة.")
@@ -1126,6 +1154,94 @@ def update_student_as(actor, student_id: int, fields: dict) -> sqlite3.Row:
                      (now_iso(), admin['id'], "تعديل بيانات تلميذ", "student", str(student_id),
                       f"{old['student_key']}: {student_name(old)} → {clean['first_name']} {clean['last_name']}؛ القسم: {clean['class_name']}"))
         return conn.execute("SELECT * FROM students WHERE id=?", (int(student_id),)).fetchone()
+
+def compare_reporting_periods(start_a: str, end_a: str, start_b: str, end_b: str) -> dict:
+    """Compare operational record counts and unique pupils across two inclusive date ranges."""
+    def validate_range(start: str, end: str) -> tuple[str, str]:
+        try:
+            first = date.fromisoformat(str(start).strip())
+            last = date.fromisoformat(str(end).strip())
+        except (TypeError, ValueError) as exc:
+            raise ValueError("أدخل التواريخ بصيغة YYYY-MM-DD.") from exc
+        if last < first:
+            raise ValueError("تاريخ نهاية الفترة يجب ألا يسبق تاريخ بدايتها.")
+        if (last - first).days > 3660:
+            raise ValueError("الفترة طويلة جدًا؛ الحد الأقصى عشر سنوات.")
+        return first.isoformat(), last.isoformat()
+    a1, a2 = validate_range(start_a, end_a)
+    b1, b2 = validate_range(start_b, end_b)
+    issue = "COALESCE(NULLIF(issued_at,''),created_at)"
+    kinds = ("late", "absence_return", "special_entry", "exit_permit", "exit_return")
+    def aggregate(first: str, last: str) -> dict:
+        with db_connect() as conn:
+            rows = conn.execute(f"""
+                SELECT kind, COUNT(*) AS permits, COUNT(DISTINCT student_key) AS students
+                FROM records
+                WHERE substr({issue},1,10)>=? AND substr({issue},1,10)<=?
+                  AND kind IN ({','.join('?' for _ in kinds)}) AND status<>'cancelled'
+                GROUP BY kind
+            """, (first, last, *kinds)).fetchall()
+            totals = conn.execute(f"""
+                SELECT COUNT(*) AS permits, COUNT(DISTINCT student_key) AS students
+                FROM records WHERE substr({issue},1,10)>=? AND substr({issue},1,10)<=?
+                  AND kind IN ({','.join('?' for _ in kinds)}) AND status<>'cancelled'
+            """, (first, last, *kinds)).fetchone()
+        by_kind = {kind: 0 for kind in kinds}
+        for row in rows:
+            by_kind[row["kind"]] = int(row["permits"])
+        return {"start": first, "end": last, "permits": int(totals["permits"]),
+                "students": int(totals["students"]), "by_kind": by_kind}
+    return {"period_a": aggregate(a1, a2), "period_b": aggregate(b1, b2)}
+
+
+def student_attention_report(month: str | None = None, min_lates: int = 3,
+                            min_absence_days: int = 3) -> list[dict]:
+    """Summarize recurring lateness and recorded absence days for a month."""
+    month = month or date.today().strftime("%Y-%m")
+    if not re.fullmatch(r"\d{4}-\d{2}", month):
+        raise ValueError("صيغة الشهر غير صحيحة؛ استعمل YYYY-MM.")
+    min_lates = max(1, min(30, int(min_lates)))
+    min_absence_days = max(1, min(31, int(min_absence_days)))
+    with db_connect() as conn:
+        late_rows = conn.execute("""
+            SELECT student_key, student_name, class_name, COUNT(*) AS late_count
+            FROM records
+            WHERE kind='late' AND status<>'cancelled'
+              AND substr(COALESCE(NULLIF(issued_at,''),created_at),1,7)=?
+            GROUP BY student_key, student_name, class_name
+        """, (month,)).fetchall()
+        absence_rows = conn.execute("""
+            SELECT student_key, student_name, class_name, details_json
+            FROM records
+            WHERE kind='absence_return' AND status<>'cancelled'
+              AND substr(COALESCE(NULLIF(issued_at,''),created_at),1,7)=?
+        """, (month,)).fetchall()
+    by_student = {}
+    for row in late_rows:
+        by_student[row["student_key"]] = {
+            "student_key": row["student_key"], "student_name": row["student_name"],
+            "class_name": row["class_name"], "late_count": int(row["late_count"]),
+            "absence_events": 0, "absence_days": 0,
+        }
+    for row in absence_rows:
+        item = by_student.setdefault(row["student_key"], {
+            "student_key": row["student_key"], "student_name": row["student_name"],
+            "class_name": row["class_name"], "late_count": 0,
+            "absence_events": 0, "absence_days": 0,
+        })
+        item["absence_events"] += 1
+        try:
+            details = json.loads(row["details_json"] or "{}")
+            item["absence_days"] += max(0, int(details.get("days_count", 0)))
+        except (TypeError, ValueError, json.JSONDecodeError):
+            continue
+    result = [item for item in by_student.values()
+              if item["late_count"] >= min_lates or item["absence_days"] >= min_absence_days]
+    return sorted(result, key=lambda item: (
+        -(item["late_count"] + item["absence_days"]),
+        item["class_name"], item["student_name"]
+    ))
+
 
 def monthly_late_count(student_key: str, month: str | None = None) -> int:
     """Count valid/non-cancelled late slips in YYYY-MM for one student."""
@@ -1703,6 +1819,73 @@ def dashboard_metrics(today: date | None = None) -> dict:
             "today": today_data, "week": week_data, "month": month_data}
 
 
+def dashboard_intervention_items(overdue_minutes: int | None = None) -> dict:
+    """Return current valid exit permits and the subset overdue by the configured threshold."""
+    if overdue_minutes is None:
+        try:
+            overdue_minutes = int(setting("overdue_return_minutes", "30"))
+        except (TypeError, ValueError):
+            overdue_minutes = 30
+    overdue_minutes = max(5, min(240, int(overdue_minutes)))
+    try:
+        late_threshold = max(2, min(20, int(setting("late_alert_threshold", "3"))))
+    except (TypeError, ValueError):
+        late_threshold = 3
+    month = date.today().strftime("%Y-%m")
+    with db_connect() as conn:
+        rows = conn.execute("""
+            SELECT id, record_no, student_name, class_name,
+                   COALESCE(NULLIF(issued_at,''), created_at) AS issued
+            FROM records
+            WHERE kind='exit_permit' AND status='valid'
+            ORDER BY issued ASC, id ASC
+        """).fetchall()
+        unprinted_count = int(conn.execute("""
+            SELECT COUNT(*) FROM records
+            WHERE kind IN ('late','absence_return','special_entry','exit_permit')
+              AND status<>'cancelled' AND COALESCE(printed_count,0)=0
+        """).fetchone()[0])
+        unprinted = conn.execute("""
+            SELECT id, record_no, student_name, class_name, kind,
+                   COALESCE(NULLIF(issued_at,''), created_at) AS issued
+            FROM records
+            WHERE kind IN ('late','absence_return','special_entry','exit_permit')
+              AND status<>'cancelled' AND COALESCE(printed_count,0)=0
+            ORDER BY issued DESC, id DESC LIMIT 200
+        """).fetchall()
+        repeated_late = conn.execute("""
+            SELECT student_key, student_name, class_name, COUNT(*) AS late_count
+            FROM records
+            WHERE kind='late' AND status<>'cancelled'
+              AND substr(COALESCE(NULLIF(issued_at,''),created_at),1,7)=?
+            GROUP BY student_key, student_name, class_name
+            HAVING COUNT(*)>=?
+            ORDER BY late_count DESC, class_name, student_name LIMIT 100
+        """, (month, late_threshold)).fetchall()
+    now = datetime.now()
+    items = []
+    overdue = []
+    for row in rows:
+        raw = str(row["issued"] or "")
+        try:
+            issued = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if issued.tzinfo is not None:
+                issued = issued.astimezone().replace(tzinfo=None)
+            age_minutes = max(0, int((now - issued).total_seconds() // 60))
+        except (TypeError, ValueError, OverflowError):
+            age_minutes = None
+        item = {**dict(row), "age_minutes": age_minutes,
+                "is_overdue": age_minutes is not None and age_minutes >= overdue_minutes}
+        items.append(item)
+        if item["is_overdue"]:
+            overdue.append(item)
+    return {"open_count": len(items), "overdue_count": len(overdue),
+            "overdue_minutes": overdue_minutes, "items": items, "overdue": overdue,
+            "unprinted_count": unprinted_count, "unprinted": [dict(row) for row in unprinted],
+            "repeated_late_count": len(repeated_late), "repeated_late": [dict(row) for row in repeated_late],
+            "late_threshold": late_threshold}
+
+
 def dashboard_detail_records(key: str, today: date | None = None) -> list[dict]:
     """Rows behind dashboard KPI cards; used to make each count explainable."""
     today = today or date.today()
@@ -2170,7 +2353,8 @@ def set_print_mode_as(actor, mode: str) -> None:
 
 def save_preferences_as(actor, school_name: str, primary: str, secondary: str,
                         late_alert_threshold: int = 3, external_backup_path: str = "",
-                        rtl_shaping_enabled: bool = True) -> None:
+                        rtl_shaping_enabled: bool = True, auto_lock_enabled: bool = True,
+                        auto_lock_minutes: int = 10, overdue_return_minutes: int = 30) -> None:
     """Validate and save all administrator preferences atomically, with one audit event per setting."""
     admin = require_admin(actor)
     school_name = str(school_name or "").strip()
@@ -2186,6 +2370,18 @@ def save_preferences_as(actor, school_name: str, primary: str, secondary: str,
         raise ValueError("حد تنبيه التأخر يجب أن يكون عددًا صحيحًا من 2 إلى 20.") from exc
     if not 2 <= late_alert_threshold <= 20:
         raise ValueError("حد تنبيه التأخر يجب أن يكون بين 2 و20 مرة شهريًا.")
+    try:
+        auto_lock_minutes = int(auto_lock_minutes)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("مدة القفل التلقائي يجب أن تكون عددًا صحيحًا من 1 إلى 120 دقيقة.") from exc
+    if not 1 <= auto_lock_minutes <= 120:
+        raise ValueError("مدة القفل التلقائي يجب أن تكون بين دقيقة واحدة و120 دقيقة.")
+    try:
+        overdue_return_minutes = int(overdue_return_minutes)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("مدة تنبيه تأخر العودة يجب أن تكون عددًا صحيحًا من 5 إلى 240 دقيقة.") from exc
+    if not 5 <= overdue_return_minutes <= 240:
+        raise ValueError("مدة تنبيه تأخر العودة يجب أن تكون بين 5 و240 دقيقة.")
     external_backup_path = str(external_backup_path or "").strip()
     if external_backup_path:
         backup_dir = Path(external_backup_path).expanduser()
@@ -2207,6 +2403,9 @@ def save_preferences_as(actor, school_name: str, primary: str, secondary: str,
         "late_alert_threshold": str(late_alert_threshold),
         "external_backup_path": external_backup_path,
         "rtl_shaping": "1" if rtl_shaping_enabled else "0",
+        "auto_lock_enabled": "1" if auto_lock_enabled else "0",
+        "auto_lock_minutes": str(auto_lock_minutes),
+        "overdue_return_minutes": str(overdue_return_minutes),
     }
     labels = {
         "school_name": ("تغيير اسم المؤسسة", "اسم المؤسسة"),
@@ -2216,6 +2415,9 @@ def save_preferences_as(actor, school_name: str, primary: str, secondary: str,
         "late_alert_threshold": ("تغيير حد إنذار التأخر", "مرات التأخر شهريًا"),
         "external_backup_path": ("تغيير مسار النسخ الخارجي", "مسار النسخ الخارجي"),
         "rtl_shaping": ("تغيير عرض العربية", "تشكيل النصوص العربية"),
+        "auto_lock_enabled": ("تغيير القفل التلقائي", "تفعيل القفل التلقائي"),
+        "auto_lock_minutes": ("تغيير القفل التلقائي", "مدة الخمول بالدقائق"),
+        "overdue_return_minutes": ("تغيير تنبيه تأخر العودة", "مدة تأخر العودة بالدقائق"),
     }
     with db_connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -2966,6 +3168,48 @@ def _copy_db(src_path, dst_path) -> None:
         src.close()
 
 
+def system_health_snapshot() -> dict:
+    """Read-only local health summary; performs SQLite quick_check and verifies the newest backup."""
+    import shutil
+    db_size = DB_PATH.stat().st_size if DB_PATH.exists() else 0
+    with db_connect() as conn:
+        integrity = str(conn.execute("PRAGMA quick_check").fetchone()[0])
+        counts = {
+            "students": int(conn.execute("SELECT COUNT(*) FROM students").fetchone()[0]),
+            "records": int(conn.execute("SELECT COUNT(*) FROM records").fetchone()[0]),
+            "users": int(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]),
+        }
+    backup_dir = DATA_DIR / "backups"
+    backups = sorted(backup_dir.glob("automatic_*.sqlite3"),
+                     key=lambda path: path.stat().st_mtime, reverse=True) if backup_dir.exists() else []
+    latest_backup = str(backups[0]) if backups else ""
+    backup_ok = False
+    backup_error = ""
+    if backups:
+        try:
+            validate_database(backups[0])
+            backup_ok = True
+        except Exception as exc:
+            backup_error = str(exc)[:300]
+    try:
+        free_bytes = int(shutil.disk_usage(DATA_DIR).free)
+    except OSError:
+        free_bytes = 0
+    return {
+        "integrity": integrity,
+        "app_version": APP_VERSION,
+        "database_size": db_size,
+        "free_bytes": free_bytes,
+        "counts": counts,
+        "backup_count": len(backups),
+        "latest_backup": latest_backup,
+        "backup_ok": backup_ok,
+        "backup_error": backup_error,
+        "external_backup_error": setting("external_backup_last_error", ""),
+        "data_dir": str(DATA_DIR),
+    }
+
+
 def backup_database(dest_path, user_id) -> Path:
     """Consistent online backup, verified (integrity + schema) before it replaces the destination."""
     admin = require_admin(user_id)
@@ -3573,4 +3817,104 @@ def create_a4_two_record_sheet(record_ids: list[int]) -> Path:
     c.drawCentredString(page_w / 2, half_h + 2 * MM, _arabic_visual("خط القص"))
     c.restoreState()
     c.save()
+    return out
+
+
+def create_guardian_summons_pdf(dest_path, student_key: str, user_id, month: str | None = None) -> Path:
+    """Create an Arabic guardian summons for a pupil meeting the monthly attendance thresholds."""
+    actor = require_user(user_id)
+    month = month or date.today().strftime("%Y-%m")
+    if not re.fullmatch(r"\d{4}-\d{2}", month):
+        raise ValueError("صيغة الشهر غير صحيحة؛ استعمل YYYY-MM.")
+    try:
+        threshold = max(2, min(20, int(setting("late_alert_threshold", "3"))))
+    except (TypeError, ValueError):
+        threshold = 3
+    with db_connect() as conn:
+        student = conn.execute("SELECT * FROM students WHERE student_key=? AND active=1",
+                                (str(student_key),)).fetchone()
+        if not student:
+            raise ValueError("التلميذ غير موجود أو غير نشط.")
+        late_count = int(conn.execute("""
+            SELECT COUNT(*) FROM records WHERE student_key=? AND kind='late'
+              AND status<>'cancelled'
+              AND substr(COALESCE(NULLIF(issued_at,''),created_at),1,7)=?
+        """, (str(student_key), month)).fetchone()[0])
+        absence_rows = conn.execute("""
+            SELECT details_json FROM records WHERE student_key=? AND kind='absence_return'
+              AND status<>'cancelled'
+              AND substr(COALESCE(NULLIF(issued_at,''),created_at),1,7)=?
+            ORDER BY id DESC
+        """, (str(student_key), month)).fetchall()
+    absence_days = 0
+    guardian_name = ""
+    for row in absence_rows:
+        try:
+            details = json.loads(row["details_json"] or "{}")
+            absence_days += max(0, int(details.get("days_count", 0)))
+            if not guardian_name and details.get("guardian_name"):
+                guardian_name = str(details["guardian_name"]).strip()
+        except (TypeError, ValueError, json.JSONDecodeError):
+            continue
+    if late_count < threshold and absence_days < 3:
+        raise ValueError(f"لا يبلغ التلميذ عتبة الاستدعاء لهذا الشهر (التأخر: {late_count}/{threshold}؛ أيام الغياب: {absence_days}/3).")
+    from reportlab.pdfgen import canvas
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.units import mm
+    from reportlab.lib import colors
+    font = _font_setup()
+    out = Path(dest_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    page_w, page_h = A4
+    margin = 22 * mm
+    pdf = canvas.Canvas(str(out), pagesize=A4, pageCompression=1)
+    pdf.setTitle(f"استدعاء ولي أمر - {student['student_key']} - {month}")
+    pdf.setAuthor(APP_NAME)
+    visual = _arabic_visual
+    y = page_h - 18 * mm
+    pdf.setFillColor(colors.HexColor("#455A64"))
+    pdf.setFont(font, 9)
+    pdf.drawCentredString(page_w / 2, y, visual(MINISTRY_NAME))
+    y -= 10 * mm
+    pdf.setFillColor(colors.HexColor("#103E34"))
+    pdf.setFont(font, 15)
+    pdf.drawCentredString(page_w / 2, y, visual(setting("school_name", SCHOOL_NAME)))
+    y -= 8 * mm
+    pdf.setStrokeColor(colors.HexColor("#607D8B"))
+    pdf.line(margin, y, page_w - margin, y)
+    y -= 18 * mm
+    pdf.setFillColor(colors.black)
+    pdf.setFont(font, 17)
+    pdf.drawCentredString(page_w / 2, y, visual("استدعاء ولي أمر"))
+    y -= 16 * mm
+    pdf.setFont(font, 11)
+    pdf.drawRightString(page_w - margin, y, visual(f"التاريخ: {date.today().strftime('%Y-%m-%d')}"))
+    y -= 14 * mm
+    paragraphs = [
+        f"إلى السيد(ة): {guardian_name or 'ولي أمر التلميذ'} المحترم(ة)،",
+        f"يشرف إدارة المؤسسة أن تستدعيكم بخصوص متابعة الوضعية المدرسية للتلميذ(ة): {student_name(student)}.",
+        f"القسم: {student['class_name']}    |    رقم التعريف: {student['student_key']}",
+        f"خلال شهر {month} سُجلت المؤشرات التالية: {late_count} حالة تأخر، و{absence_days} يومًا من الغياب المسجل.",
+        "يرجى التقرب من إدارة المؤسسة في أقرب وقت ممكن للاطلاع على الوضعية وتقديم التوضيحات والوثائق اللازمة عند الاقتضاء.",
+        "يهدف هذا الاستدعاء إلى المتابعة والتواصل مع الأسرة، ولا يُعد حكمًا مسبقًا أو عقوبة.",
+        "وتفضلوا بقبول فائق الاحترام والتقدير.",
+    ]
+    pdf.setFont(font, 11)
+    for paragraph in paragraphs:
+        lines = _wrap_to_width(paragraph, font, 11, page_w - 2 * margin)
+        for line in lines:
+            pdf.drawRightString(page_w - margin, y, visual(line))
+            y -= 8 * mm
+        y -= 3 * mm
+    y -= 12 * mm
+    pdf.setFont(font, 10)
+    pdf.drawRightString(page_w - margin, y, visual("إمضاء وختم مدير المؤسسة"))
+    pdf.setStrokeColor(colors.HexColor("#607D8B"))
+    pdf.line(page_w - margin - 65 * mm, y - 22 * mm, page_w - margin, y - 22 * mm)
+    pdf.setFont(font, 8)
+    pdf.setFillColor(colors.HexColor("#607D8B"))
+    pdf.drawCentredString(page_w / 2, 10 * mm, visual(f"وثيقة داخلية — {APP_NAME} — {now_iso()}"))
+    pdf.save()
+    audit(actor["id"], "إنشاء استدعاء ولي أمر", "student", str(student["student_key"]),
+          f"الشهر {month}؛ تأخر {late_count}؛ غياب {absence_days}")
     return out

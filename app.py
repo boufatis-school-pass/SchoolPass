@@ -844,7 +844,12 @@ class LoginDialog:
         win.geometry('470x400')
         win.transient(root)
         win.grab_set()
-        win.protocol('WM_DELETE_WINDOW', win.destroy)
+        def close_login():
+            if lock_mode:
+                err.set('الجلسة مقفلة. أدخل كلمة المرور للمتابعة؛ لا يمكن إغلاق شاشة القفل.')
+                return
+            win.destroy()
+        win.protocol('WM_DELETE_WINDOW', close_login)
         add_dialog_header(win, f'SchoolPass {APP_VERSION}',
                           'نظام إدارة رخص الدخول والخروج — ' + setting('school_name', SCHOOL_NAME))
         form = ttk.Frame(win, style='DialogCard.TFrame')
@@ -872,7 +877,8 @@ class LoginDialog:
             audit(user['id'], 'تسجيل الدخول' if not lock_mode else 'فتح الجلسة بعد القفل', 'user', user['id'], user['username'])
             win.destroy()
         ttk.Button(win, text='دخول', command=login, style='Accent.TButton').pack(pady=10)
-        ttk.Button(win, text='نسيت كلمة مرور المدير؟', command=lambda: RecoveryDialog(win)).pack(pady=2)
+        if not lock_mode:
+            ttk.Button(win, text='نسيت كلمة مرور المدير؟', command=lambda: RecoveryDialog(win)).pack(pady=2)
         pass_entry.bind('<Return>', lambda _e: login())
         (pass_entry if self.username.get() else user_entry).focus_set()
         root.wait_window(win)
@@ -1354,6 +1360,16 @@ class UserAddDialog:
 
 
 
+def _log_recoverable_error(context: str, exc: BaseException) -> None:
+    """Persist recoverable platform/fallback errors without interrupting the main workflow."""
+    try:
+        LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with LOG_PATH.open('a', encoding='utf-8') as log:
+            log.write(f"\n[{now_iso()}] RECOVERABLE ERROR [{context}]: {type(exc).__name__}: {exc}\n")
+    except OSError:
+        pass
+
+
 def _windows_printer_list() -> tuple[list[str], str]:
     """Enumerate Windows printers without making pywin32 a mandatory dependency."""
     if os.name != 'nt':
@@ -1363,8 +1379,8 @@ def _windows_printer_list() -> tuple[list[str], str]:
         names = [item[2] for item in win32print.EnumPrinters(win32print.PRINTER_ENUM_LOCAL | win32print.PRINTER_ENUM_CONNECTIONS)]
         default = win32print.GetDefaultPrinter() if names else ''
         return sorted(set(names), key=str.casefold), default
-    except Exception:
-        pass
+    except Exception as exc:
+        _log_recoverable_error('Windows printer enumeration API', exc)
     try:
         import subprocess
         script = "$OutputEncoding=[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; " + \
@@ -1381,8 +1397,8 @@ def _windows_printer_list() -> tuple[list[str], str]:
                 names = lines[:split]
                 default = next((line for line in lines[split+1:] if line), '')
                 return sorted(set(names), key=str.casefold), default
-    except Exception:
-        pass
+    except Exception as exc:
+        _log_recoverable_error('PowerShell printer enumeration fallback', exc)
     return [], ''
 
 
@@ -1408,6 +1424,7 @@ class SchoolPassApp:
         self._update_check_running = False
         self.last_activity = time.time()
         self._locked = False
+        self._critical_operation = False
         configure_window(root, f"SchoolPass — {setting('school_name', SCHOOL_NAME)}", '1180x760')
         try:
             sw = int(root.winfo_screenwidth() or 1366)
@@ -1420,12 +1437,13 @@ class SchoolPassApp:
         self._fullscreen_mode = False
         make_style(root)
         self.build_ui()
+        self.root.bind_all('<F1>', lambda _e: self.show_help())
         self.root.bind_all('<F5>', lambda _e: self.refresh_all())
-        self.root.bind_all('<Control-Key-1>', lambda _e: RecordForm(self, 'late'))
-        self.root.bind_all('<Control-Key-2>', lambda _e: RecordForm(self, 'absence_return'))
-        self.root.bind_all('<Control-Key-3>', lambda _e: RecordForm(self, 'exit_permit'))
-        self.root.bind_all('<Control-Key-4>', lambda _e: RecordForm(self, 'special_entry'))
-        self.root.bind_all('<Control-Key-f>', lambda _e: self.quick_search_entry.focus_set())
+        self.root.bind_all('<Control-Key-1>', lambda _e: self.open_record_form('late'))
+        self.root.bind_all('<Control-Key-2>', lambda _e: self.open_record_form('absence_return'))
+        self.root.bind_all('<Control-Key-3>', lambda _e: self.open_record_form('exit_permit'))
+        self.root.bind_all('<Control-Key-4>', lambda _e: self.open_record_form('special_entry'))
+        self.root.bind_all('<Control-Key-f>', lambda _e: self.focus_search())
         self.root.bind_all('<Control-Shift-Key-p>', lambda _e: self.daily_summary())
         self.root.bind_all('<Control-Alt-Key-d>', lambda _e: self.toggle_theme())
         # Windows sometimes ignores a maximize request made before mapping.
@@ -1737,6 +1755,7 @@ class SchoolPassApp:
         """Refresh local and configured external backups hourly during a long session."""
         if not self.root.winfo_exists():
             return
+        self._critical_operation = True
         try:
             core.automatic_backup_if_due(self.current_user['id'])
             error = core.setting('external_backup_last_error', '')
@@ -1748,6 +1767,8 @@ class SchoolPassApp:
                     log.write(f"\n[{now_iso()}] PERIODIC BACKUP ERROR: {exc}\n")
             except OSError:
                 pass
+        finally:
+            self._critical_operation = False
         self.root.after(60 * 60 * 1000, self.periodic_backup)
 
     def touch(self, _event=None):
@@ -1846,16 +1867,19 @@ class SchoolPassApp:
             self.nav_groups[key] = {'header':header,'body':body,'state':state,'toggle':toggle}
 
         add_group('permits','إصدار الرخص',[
-            ('رخصة دخول — تأخر',lambda:RecordForm(self,'late')),
-            ('عودة بعد الغياب',lambda:RecordForm(self,'absence_return')),
-            ('دخول خاص — طرد / إدارة',lambda:RecordForm(self,'special_entry')),
-            ('خروج استثنائي',lambda:RecordForm(self,'exit_permit')),
+            ('رخصة دخول — تأخر',lambda:self.open_record_form('late')),
+            ('عودة بعد الغياب',lambda:self.open_record_form('absence_return')),
+            ('دخول خاص — طرد / إدارة',lambda:self.open_record_form('special_entry')),
+            ('خروج استثنائي',lambda:self.open_record_form('exit_permit')),
         ],expanded=True)
         add_group('students','إدارة التلاميذ',[
             ('ملفات التلاميذ',self.manage_students),
         ])
         add_group('followup','المتابعة والتقارير',[
             ('مركز التقارير والقوالب',self.report_center),
+            ('المساعدة ودليل الاستخدام (F1)',self.show_help),
+            ('تحليل الغياب والتأخر المتكرر',self.show_student_attention),
+            ('مقارنة فترتين وتقارير فصلية',self.show_period_comparison),
             ('سجل العمليات والتصفية',self.open_logs),
             ('الإحصائيات والرسوم',self.show_stats),
             ('التقارير الشهرية',self.monthly_report),
@@ -1869,6 +1893,7 @@ class SchoolPassApp:
                 ('النسخ الاحتياطي والاستعادة',self.backup_db),
                 ('إعدادات المؤسسة والطباعة',self.settings_dialog),
                 ('سجل التدقيق',self.audit_view),
+                ('صحة النظام',self.show_system_health),
             ])
         ttk.Frame(sidebar, style='Sidebar.TFrame').pack(fill=BOTH, expand=True)
         ttk.Label(sidebar, text=f'الإصدار الرسمي {APP_VERSION}', style='SidebarSub.TLabel').pack(anchor=E, padx=16, pady=14)
@@ -1929,13 +1954,13 @@ class SchoolPassApp:
         dark_mode = core.setting('theme', 'light') == 'dark'
         tile_specs = [
             ('＋', 'رخصة دخول — تأخر', 'إصدار رخصة وتسجيل الحالة',
-             lambda: RecordForm(self, 'late'), '#EAF4FF', '#D6E8FF', '#244F7A'),
+             lambda: self.open_record_form('late'), '#EAF4FF', '#D6E8FF', '#244F7A'),
             ('↗', 'تصريح خروج', 'إصدار التصريح وتسجيل العودة',
-             lambda: RecordForm(self, 'exit_permit'), '#E8F7F0', '#C9EBDD', '#176342'),
+             lambda: self.open_record_form('exit_permit'), '#E8F7F0', '#C9EBDD', '#176342'),
             ('↩', 'عودة بعد الغياب', 'تسجيل عودة التلميذ',
-             lambda: RecordForm(self, 'absence_return'), '#FFF4E5', '#F9E2BD', '#805018'),
+             lambda: self.open_record_form('absence_return'), '#FFF4E5', '#F9E2BD', '#805018'),
             ('⚑', 'دخول خاص', 'حالات الطرد أو الدخول الإداري',
-             lambda: RecordForm(self, 'special_entry'), '#F2EDFF', '#E0D5FF', '#573A91'),
+             lambda: self.open_record_form('special_entry'), '#F2EDFF', '#E0D5FF', '#573A91'),
             ('⌕', 'سجل العمليات', 'عرض السجلات والبحث والتصفية',
              self.open_logs, '#E7F8FA', '#C8EDF0', '#17616B'),
             ('▤', 'الإحصائيات', 'مؤشرات الأداء وتحليل النتائج',
@@ -2046,6 +2071,18 @@ class SchoolPassApp:
                     try: clickable.configure(cursor='hand2')
                     except Exception: pass
 
+        intervention = ttk.Frame(content, style='Surface.TFrame', padding=(15, 10))
+        intervention.pack(fill=X, padx=18, pady=(2, 8))
+        intervention_head = ttk.Frame(intervention, style='Surface.TFrame')
+        intervention_head.pack(fill=X)
+        ttk.Label(intervention_head, text='حالات تحتاج تدخلاً', style='Section.TLabel').pack(side=RIGHT)
+        ttk.Button(intervention_head, text='الخروج المتأخر', command=self.show_open_exits).pack(side=LEFT, padx=3)
+        ttk.Button(intervention_head, text='رخص غير مطبوعة', command=lambda: self.show_intervention_list('unprinted')).pack(side=LEFT, padx=3)
+        ttk.Button(intervention_head, text='تأخر متكرر', command=lambda: self.show_intervention_list('repeated_late')).pack(side=LEFT, padx=3)
+        self.intervention_text = DisplayStringVar(value='جارٍ فحص الحالات المفتوحة...')
+        ttk.Label(intervention, textvariable=self.intervention_text, style='Subtitle.TLabel',
+                  justify='right', wraplength=900).pack(fill=X, anchor=E, pady=(5, 0))
+
         activity = ttk.Frame(content, style='Surface.TFrame', padding=(15, 12))
         activity.pack(fill=X, padx=18, pady=(3, 12))
         activity_header = ttk.Frame(activity, style='Surface.TFrame')
@@ -2076,8 +2113,8 @@ class SchoolPassApp:
             self.home_activity_tree.column(col, width=width, minwidth=55, anchor=E, stretch=True)
         home_scroll = ttk.Scrollbar(activity, orient='vertical', command=self.home_activity_tree.yview)
         self.home_activity_tree.configure(yscrollcommand=home_scroll.set)
+        home_scroll.pack(side=LEFT, fill=Y)   # scrollbar first: the expanding table must not push it out of view
         self.home_activity_tree.pack(side=RIGHT, fill=BOTH, expand=True)
-        home_scroll.pack(side=LEFT, fill=Y)
         self.home_activity_tree.bind('<Double-1>', self.open_home_record)
         self._apply_home_activity_tags()
 
@@ -2085,16 +2122,6 @@ class SchoolPassApp:
         status = ttk.Label(content_outer, textvariable=self.status_text, style='Status.TLabel')
         status.pack(fill=X, side='bottom')
         self.root.after_idle(lambda: self._adapt_dashboard_layout(self.content_frame.winfo_width()))
-
-    def _apply_main_tree_tags(self):
-        if not hasattr(self, 'tree'):
-            return
-        dark = core.setting('theme', 'light') == 'dark'
-        self.tree.tag_configure('late', background='#4A3D23' if dark else '#FFF8E8', foreground='#F4E8C8' if dark else '#1E2B25')
-        self.tree.tag_configure('absence', background='#253C4B' if dark else '#EEF7FF', foreground='#D8EAF5' if dark else '#1E2B25')
-        self.tree.tag_configure('exit', background='#263F34' if dark else '#F0F7F2', foreground='#D9EDE2' if dark else '#1E2B25')
-        self.tree.tag_configure('special', background='#4A302B' if dark else '#FFF1EC', foreground='#F6DDD6' if dark else '#4D271D')
-        self.tree.tag_configure('cancelled', foreground='#FF9C9C' if dark else '#A12D2D')
 
     def customize_dashboard(self):
         """Admin-only customization of shortcut order, visibility, labels and colors."""
@@ -2227,7 +2254,6 @@ class SchoolPassApp:
             selected = 'dark' if current != 'dark' else 'light'
             core.set_setting('theme', selected)
             make_style(self.root)
-            self._apply_main_tree_tags()
             self._apply_home_activity_tags()
             surface_background = '#17211E' if selected == 'dark' else core.get_theme_colors()[1]
             if hasattr(self, 'main_scroll'):
@@ -2280,54 +2306,6 @@ class SchoolPassApp:
             self._main_sort_reverse = {}
         self._main_sort_reverse[column] = not reverse
 
-    def refresh_dashboard_chart(self):
-        if not hasattr(self, 'dashboard_chart'):
-            return
-        period = {'اليوم': 'day', 'الأسبوع': 'week', 'الشهر': 'month'}.get(self.chart_period_var.get(), 'week')
-        data = core.dashboard_series(period)
-        c = self.dashboard_chart
-        dark = core.setting('theme', 'light') == 'dark'
-        surface = '#22312C' if dark else '#FFFFFF'
-        axis = '#6A8176' if dark else '#D9E4DE'
-        grid = '#344A40' if dark else '#EDF2EF'
-        label_color = '#C2D0C8' if dark else '#667A73'
-        c.configure(background=surface)
-        c.delete('all')
-        c.update_idletasks()
-        width = max(440, c.winfo_width())
-        height = max(130, c.winfo_height())
-        left, right, top, bottom = 34, width-12, 10, height-25
-        c.create_line(left, top, left, bottom, fill=axis)
-        c.create_line(left, bottom, right, bottom, fill=axis)
-        names = [('late', 'تأخر', '#D7A33B'), ('absence_return', 'عودة بعد غياب', '#4A89B8'),
-                 ('special_entry', 'دخول خاص', '#B85A45'), ('exit_permit', 'خروج', '#2D8062'),
-                 ('exit_return', 'إثبات عودة', '#8A78B7')]
-        values = data['series']
-        maximum = max([1] + [v for arr in values.values() for v in arr])
-        n = len(data['labels'])
-        group_w = max(3, (right-left)/max(n, 1))
-        bar_w = max(1.5, min(8, group_w/(len(names)+1)))
-        for tick in range(4):
-            val = round(maximum*tick/3)
-            yy = bottom - (bottom-top)*tick/3
-            c.create_line(left, yy, right, yy, fill=grid)
-            c.create_text(left-7, yy, text=str(val), anchor='e', fill=label_color, font=(UI_FONT_FAMILY, 7))
-        for i, label in enumerate(data['labels']):
-            base_x = left + i*group_w + group_w/2
-            for j, (key, _title, color) in enumerate(names):
-                v = values[key][i]
-                bh = (bottom-top)*v/maximum
-                x = base_x + (j-(len(names)-1)/2)*bar_w - bar_w/2
-                if v:
-                    c.create_rectangle(x, bottom-bh, x+bar_w-1, bottom, fill=color, outline='')
-            if period == 'day' or n <= 7 or i % 5 == 0 or i == n-1:
-                c.create_text(base_x, bottom+12, text=label, fill=label_color, font=(UI_FONT_FAMILY, 7))
-        legend_x = right-6
-        for key, title, color in reversed(names):
-            c.create_rectangle(legend_x-72, 2, legend_x-64, 10, fill=color, outline='')
-            c.create_text(legend_x-77, 6, text=title, anchor='e', fill=label_color, font=(UI_FONT_FAMILY, 7))
-            legend_x -= 92
-
     def _apply_home_activity_tags(self):
         if not hasattr(self, 'home_activity_tree'):
             return
@@ -2378,6 +2356,19 @@ class SchoolPassApp:
         """Refresh only the live KPI cards and the compact operational status line."""
         metrics = core.dashboard_metrics()
         today = metrics['today']
+        intervention = core.dashboard_intervention_items()
+        if hasattr(self, 'intervention_text'):
+            exit_status = (
+                f"خروج متأخر: {intervention['overdue_count']} من أصل {intervention['open_count']} حالة مفتوحة "
+                f"(حد التنبيه {intervention['overdue_minutes']} دقيقة)"
+                if intervention['overdue_count'] else
+                f"لا يوجد خروج تجاوز حد التنبيه ({intervention['overdue_minutes']} دقيقة)"
+            )
+            self.intervention_text.set(
+                f"{exit_status} | رخص غير مطبوعة: {intervention['unprinted_count']} | "
+                f"تلاميذ بتأخر متكرر: {intervention['repeated_late_count']} "
+                f"(الحد {intervention['late_threshold']} مرات هذا الشهر)."
+            )
         values = {
             'students': metrics['students_active'],
             'today_entry': today['entry_students'],
@@ -2430,12 +2421,12 @@ class SchoolPassApp:
         sy = ttk.Scrollbar(wrap, orient='vertical', command=tree.yview)
         sx = ttk.Scrollbar(wrap, orient='horizontal', command=tree.xview)
         tree.configure(yscrollcommand=sy.set, xscrollcommand=sx.set)
-        tree.pack(side=LEFT, fill=BOTH, expand=True); sy.pack(side=RIGHT, fill=Y); sx.pack(side='bottom', fill=X)
+        sx.pack(side='bottom', fill=X); sy.pack(side=RIGHT, fill=Y); tree.pack(side=LEFT, fill=BOTH, expand=True)
         for r in rows:
             tree.insert('', END, iid=str(r['id']), values=(r['record_no'], r.get('issued_at') or r.get('created_at'),
                 kind_label(r['kind']), r['student_name'], r['class_name'], r.get('supervisor') or '—', status_label(r['status'])))
         tree.bind('<Double-1>', lambda _e: self.show_record(int(tree.selection()[0])) if tree.selection() else None)
-        ttk.Button(win, text='عرض تفاصيل السجل المحدد', command=lambda: self.show_record(int(tree.selection()[0])) if tree.selection() else messagebox.showinfo('اختيار', 'حدد سجلًا أولًا.', parent=win), style='Accent.TButton').pack(pady=(0, 12))
+        ttk.Button(win, text='عرض تفاصيل السجل المحدد', command=lambda: self.show_record(int(tree.selection()[0])) if tree.selection() else messagebox.showinfo('اختيار', 'حدد سجلًا أولًا.', parent=win), style='Accent.TButton').pack(side='bottom', pady=(0, 12), before=wrap)
 
     def daily_summary(self):
         """Generate the director-ready A4 daily handover report and open print options."""
@@ -2447,6 +2438,262 @@ class SchoolPassApp:
             show_error(self.root, 'تعذر إنشاء التقرير اليومي', exc)
             return
         self._show_print_options(out, self.root, title='التقرير اليومي — ورقة A4 للمدير')
+
+    def show_intervention_list(self, kind):
+        data = core.dashboard_intervention_items()
+        if kind == 'unprinted':
+            rows = data['unprinted']
+            title = 'الرخص والسجلات التي لم تُطبع'
+            cols = ('record_no', 'student', 'class', 'kind', 'issued')
+            headings = [('record_no', 'رقم الرخصة', 130), ('student', 'التلميذ', 200),
+                        ('class', 'القسم', 130), ('kind', 'النوع', 150), ('issued', 'تاريخ الإصدار', 160)]
+            values = lambda row: (row['record_no'], row['student_name'], row['class_name'],
+                                  {'late':'تأخر','absence_return':'عودة بعد غياب','special_entry':'دخول خاص','exit_permit':'خروج'}.get(row['kind'], row['kind']),
+                                  row['issued'])
+        elif kind == 'repeated_late':
+            rows = data['repeated_late']
+            title = 'التلاميذ ذوو التأخر المتكرر هذا الشهر'
+            cols = ('student', 'class', 'count')
+            headings = [('student', 'التلميذ', 240), ('class', 'القسم', 180), ('count', 'مرات التأخر', 130)]
+            values = lambda row: (row['student_name'], row['class_name'], row['late_count'])
+        else:
+            return
+        win = Toplevel(self.root)
+        win.title(title)
+        win.geometry('820x480')
+        win.minsize(640, 360)
+        win.transient(self.root)
+        ttk.Label(win, text=title, style='Title.TLabel').pack(anchor=E, padx=14, pady=10)
+        wrap = ttk.Frame(win)
+        wrap.pack(fill=BOTH, expand=True, padx=12, pady=8)
+        tree = ttk.Treeview(wrap, columns=cols, show='headings')
+        for col, heading, width in headings:
+            tree.heading(col, text=heading)
+            tree.column(col, width=width, anchor=E)
+        scroll = ttk.Scrollbar(wrap, orient='vertical', command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        scroll.pack(side=LEFT, fill=Y)
+        tree.pack(side=RIGHT, fill=BOTH, expand=True)
+        for row in rows:
+            tree.insert('', END, values=values(row))
+        ttk.Label(win, text=f'عدد الحالات: {len(rows)}', style='Status.TLabel').pack(fill=X, side='bottom')
+
+    def show_period_comparison(self):
+        today = date.today()
+        current_start = today.replace(day=1)
+        previous_end = current_start - timedelta(days=1)
+        previous_start = previous_end.replace(day=1)
+        win = Toplevel(self.root)
+        win.title('مقارنة فترتين — SchoolPass')
+        win.geometry('860x520')
+        win.minsize(680, 420)
+        win.transient(self.root)
+        top = ttk.Frame(win, padding=14)
+        top.pack(fill=X)
+        ttk.Label(top, text='مقارنة التقارير بين فترتين', style='Title.TLabel').pack(anchor=E)
+        ttk.Label(top, text='أدخل تاريخ البداية والنهاية لكل فترة بصيغة YYYY-MM-DD. المقارنة تشمل السجلات غير الملغاة.',
+                  style='Subtitle.TLabel', wraplength=820, justify='right').pack(anchor=E, pady=(3, 8))
+        a_start, a_end = StringVar(value=previous_start.isoformat()), StringVar(value=previous_end.isoformat())
+        b_start, b_end = StringVar(value=current_start.isoformat()), StringVar(value=today.isoformat())
+        def period_row(label, start_var, end_var):
+            row = ttk.Frame(top)
+            row.pack(fill=X, pady=3)
+            ttk.Label(row, text=label, width=14).pack(side=RIGHT)
+            ttk.Label(row, text='من').pack(side=RIGHT, padx=3)
+            ttk.Entry(row, textvariable=start_var, width=13, justify='center').pack(side=RIGHT, padx=3)
+            ttk.Label(row, text='إلى').pack(side=RIGHT, padx=3)
+            ttk.Entry(row, textvariable=end_var, width=13, justify='center').pack(side=RIGHT, padx=3)
+        period_row('الفترة الأولى', a_start, a_end)
+        period_row('الفترة الثانية', b_start, b_end)
+        columns = ('metric', 'a', 'b', 'delta')
+        tree = ttk.Treeview(win, columns=columns, show='headings', height=10)
+        for col, title, width in [('metric','المؤشر',280),('a','الفترة الأولى',150),
+                                  ('b','الفترة الثانية',150),('delta','الفرق (الثانية - الأولى)',180)]:
+            tree.heading(col, text=title)
+            tree.column(col, width=width, anchor=E)
+        scroll = ttk.Scrollbar(win, orient='vertical', command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        scroll.pack(side=LEFT, fill=Y, padx=(10, 0), pady=8)
+        tree.pack(side=RIGHT, fill=BOTH, expand=True, padx=10, pady=8)
+        status = DisplayStringVar(value='')
+        ttk.Label(win, textvariable=status, style='Status.TLabel').pack(fill=X, side='bottom')
+        def compare():
+            try:
+                result = core.compare_reporting_periods(a_start.get(), a_end.get(), b_start.get(), b_end.get())
+            except USER_ERRORS as exc:
+                show_error(win, 'تعذر مقارنة الفترتين', exc)
+                return
+            tree.delete(*tree.get_children())
+            first, second = result['period_a'], result['period_b']
+            metrics = [('إجمالي العمليات', first['permits'], second['permits']),
+                       ('عدد التلاميذ المختلفين', first['students'], second['students']),
+                       ('رخص التأخر', first['by_kind']['late'], second['by_kind']['late']),
+                       ('العودة بعد الغياب', first['by_kind']['absence_return'], second['by_kind']['absence_return']),
+                       ('الدخول الخاص', first['by_kind']['special_entry'], second['by_kind']['special_entry']),
+                       ('تصاريح الخروج', first['by_kind']['exit_permit'], second['by_kind']['exit_permit']),
+                       ('تسجيل العودة', first['by_kind']['exit_return'], second['by_kind']['exit_return'])]
+            for label, value_a, value_b in metrics:
+                tree.insert('', END, values=(label, value_a, value_b, f'{value_b - value_a:+d}'))
+            status.set(f"الأولى: {first['start']} إلى {first['end']} | الثانية: {second['start']} إلى {second['end']}")
+        ttk.Button(top, text='تنفيذ المقارنة', command=compare, style='Accent.TButton').pack(anchor=E, pady=(7, 0))
+        compare()
+
+    def show_student_attention(self):
+        win = Toplevel(self.root)
+        win.title('تحليل الغياب والتأخر المتكرر')
+        win.geometry('920x560')
+        win.minsize(720, 420)
+        win.transient(self.root)
+        header = ttk.Frame(win, padding=14)
+        header.pack(fill=X)
+        ttk.Label(header, text='التلاميذ الذين يحتاجون إلى متابعة', style='Title.TLabel').pack(anchor=E)
+        ttk.Label(header, text='تحليل شهري للسجلات المسجلة فقط؛ النتائج مؤشرات للمراجعة وليست قرارات آلية.',
+                  style='Subtitle.TLabel', wraplength=850, justify='right').pack(anchor=E, pady=(3, 8))
+        controls = ttk.Frame(header)
+        controls.pack(fill=X, pady=4)
+        month = StringVar(value=date.today().strftime('%Y-%m'))
+        min_lates = StringVar(value='3')
+        min_absence = StringVar(value='3')
+        ttk.Label(controls, text='الشهر YYYY-MM').pack(side=RIGHT, padx=4)
+        ttk.Entry(controls, textvariable=month, width=10, justify='center').pack(side=RIGHT, padx=4)
+        ttk.Label(controls, text='حد التأخر').pack(side=RIGHT, padx=4)
+        ttk.Entry(controls, textvariable=min_lates, width=5, justify='center').pack(side=RIGHT, padx=4)
+        ttk.Label(controls, text='حد أيام الغياب').pack(side=RIGHT, padx=4)
+        ttk.Entry(controls, textvariable=min_absence, width=5, justify='center').pack(side=RIGHT, padx=4)
+        cols = ('student', 'class', 'late', 'absence_events', 'absence_days')
+        tree = ttk.Treeview(win, columns=cols, show='headings')
+        for col, title, width in [
+            ('student', 'التلميذ', 220), ('class', 'القسم', 150),
+            ('late', 'مرات التأخر', 110), ('absence_events', 'فترات الغياب', 110),
+            ('absence_days', 'أيام الغياب', 110)
+        ]:
+            tree.heading(col, text=title)
+            tree.column(col, width=width, anchor=E)
+        scroll = ttk.Scrollbar(win, orient='vertical', command=tree.yview)
+        tree.configure(yscrollcommand=scroll.set)
+        scroll.pack(side=LEFT, fill=Y, padx=(10, 0), pady=8)
+        tree.pack(side=RIGHT, fill=BOTH, expand=True, padx=10, pady=8)
+        status = DisplayStringVar(value='')
+        ttk.Label(win, textvariable=status, style='Status.TLabel').pack(fill=X, side='bottom')
+        def refresh():
+            try:
+                rows = core.student_attention_report(month.get().strip(), min_lates.get(), min_absence.get())
+            except (USER_ERRORS + (TypeError,)):
+                messagebox.showerror('تعذر التحليل', 'تحقق من الشهر YYYY-MM، وحدود التأخر وأيام الغياب.', parent=win)
+                return
+            tree.delete(*tree.get_children())
+            for row in rows:
+                tree.insert('', END, iid=str(row['student_key']),
+                            values=(row['student_name'], row['class_name'], row['late_count'],
+                                    row['absence_events'], row['absence_days']))
+            status.set(f'عدد الحالات التي تجاوزت أحد الحدين: {len(rows)}')
+        def summon_guardian():
+            selected = tree.selection()
+            if not selected:
+                messagebox.showinfo('اختيار التلميذ', 'حدد تلميذًا من القائمة أولًا.', parent=win)
+                return
+            path = filedialog.asksaveasfilename(parent=win, title='حفظ استدعاء ولي الأمر',
+                defaultextension='.pdf', initialfile=f"استدعاء_ولي_أمر_{selected[0]}_{month.get()}.pdf",
+                filetypes=[('PDF', '*.pdf')])
+            if not path:
+                return
+            try:
+                out = core.create_guardian_summons_pdf(path, selected[0], self.current_user['id'], month.get().strip())
+                self._show_print_options(out, win, title='استدعاء ولي أمر — PDF')
+            except USER_ERRORS as exc:
+                show_error(win, 'تعذر إنشاء الاستدعاء', exc)
+        actions = ttk.Frame(win)
+        actions.pack(fill=X, side='bottom', padx=12, pady=10)
+        ttk.Button(actions, text='إنشاء استدعاء ولي الأمر (PDF)', command=summon_guardian,
+                   style='Accent.TButton').pack(side=RIGHT, padx=4)
+        ttk.Button(controls, text='تحليل', command=refresh, style='Accent.TButton').pack(side=LEFT, padx=4)
+        refresh()
+
+    def show_help(self):
+        win = Toplevel(self.root)
+        win.title('المساعدة ودليل استخدام SchoolPass')
+        win.geometry('780x650')
+        win.minsize(640, 480)
+        win.transient(self.root)
+        body = ttk.Frame(win, padding=18)
+        body.pack(fill=BOTH, expand=True)
+        ttk.Label(body, text='دليل الاستخدام السريع', style='Title.TLabel').pack(anchor=E)
+        ttk.Label(body, text='يمكن فتح هذه النافذة في أي وقت بالضغط على F1.',
+                  style='Subtitle.TLabel').pack(anchor=E, pady=(3, 10))
+        content = (
+            'إصدار الرخص والمتابعة\\n'
+            '• استخدم الوصول السريع أو القائمة الجانبية لإصدار رخصة دخول أو خروج.\\n'
+            '• ابحث عن التلميذ بالاسم أو رقم التعريف، ثم راجع بياناته قبل الحفظ.\\n'
+            '• سجّل عودة التلميذ من نافذة تفاصيل رخصة الخروج؛ لا تصدر رخصة خروج ثانية قبل إغلاق السابقة.\\n\\n'
+            'البحث والتنقل\\n'
+            '• Ctrl+F: الانتقال إلى البحث السريع.\\n'
+            '• Ctrl+1: رخصة دخول بسبب التأخر.\\n'
+            '• Ctrl+2: عودة بعد الغياب.\\n'
+            '• Ctrl+3: تصريح خروج.\\n'
+            '• Ctrl+4: دخول خاص.\\n'
+            '• F5: تحديث البيانات.\\n'
+            '• F11: ملء الشاشة.\\n'
+            '• F1: فتح هذا الدليل.\\n\\n'
+            'الأمان والنسخ الاحتياطي\\n'
+            '• تُقفل الجلسة تلقائيًا بعد 10 دقائق من الخمول افتراضيًا؛ يمكن للمدير تغيير المدة من إعدادات المؤسسة.\\n'
+            '• بعد خمس محاولات دخول خاطئة يبدأ قفل مؤقت متدرج.\\n'
+            '• راجع النسخ الاحتياطي دوريًا، واحتفظ بنسخة على قرص أو USB منفصل.\\n'
+            '• شاشة «صحة النظام» تعرض سلامة قاعدة البيانات وحالة أحدث نسخة احتياطية ومساحة القرص.\\n\\n'
+            'رموز QR\\n'
+            '• البرنامج ينشئ رموز QR ويطبعها، لكنه لا يمسحها بالكاميرا حاليًا.\\n'
+            '• لا تعتمد على الرمز وحده؛ تحقق من بيانات الرخصة ووقت انتهائها.'
+        )
+        text_box = Text(body, wrap='word', height=22, font=(UI_FONT_FAMILY, 11))
+        text_box.pack(fill=BOTH, expand=True)
+        text_box.insert('1.0', rtl_display(content))
+        text_box.configure(state='disabled')
+        ttk.Button(body, text='إغلاق', command=win.destroy).pack(anchor=E, pady=(10, 0))
+
+    def show_system_health(self):
+        if self.current_user['role'] != 'admin':
+            return
+        win = Toplevel(self.root)
+        win.title('صحة النظام — SchoolPass')
+        win.geometry('760x540')
+        win.minsize(620, 440)
+        win.transient(self.root)
+        body = ttk.Frame(win, padding=18)
+        body.pack(fill=BOTH, expand=True)
+        ttk.Label(body, text='صحة النظام', style='Title.TLabel').pack(anchor=E)
+        ttk.Label(body, text='فحص محلي للقاعدة والنسخ الاحتياطية ومساحة القرص؛ لا يحتاج إلى إنترنت.',
+                  style='Subtitle.TLabel', wraplength=680, justify='right').pack(anchor=E, pady=(3, 12))
+        report = ttk.Frame(body, style='Surface.TFrame', padding=12)
+        report.pack(fill=BOTH, expand=True)
+        result_text = DisplayStringVar(value='اضغط «إجراء الفحص» لقراءة حالة النظام.')
+        ttk.Label(report, textvariable=result_text, justify='right', anchor='ne',
+                  wraplength=660).pack(fill=BOTH, expand=True, anchor=E)
+        def run_check():
+            try:
+                data = core.system_health_snapshot()
+                integrity_label = 'سليم' if data['integrity'].lower() == 'ok' else data['integrity']
+                backup_label = 'سليم وتم التحقق منه' if data['backup_ok'] else ('لا توجد نسخة احتياطية' if not data['latest_backup'] else 'تعذر التحقق')
+                free_mb = data['free_bytes'] / (1024 * 1024)
+                db_mb = data['database_size'] / (1024 * 1024)
+                lines = [
+                    f"إصدار البرنامج: {data['app_version']}",
+                    f"سلامة قاعدة البيانات: {integrity_label}",
+                    f"حجم قاعدة البيانات: {db_mb:.2f} MB",
+                    f"المساحة الحرة على القرص: {free_mb:.0f} MB",
+                    f"عدد التلاميذ: {data['counts']['students']} | السجلات: {data['counts']['records']} | المستخدمون: {data['counts']['users']}",
+                    f"عدد النسخ اليومية: {data['backup_count']}",
+                    f"آخر نسخة احتياطية: {data['latest_backup'] or 'غير متوفرة'}",
+                    f"حالة آخر نسخة: {backup_label}",
+                    f"مجلد البيانات: {data['data_dir']}",
+                    f"حالة النسخ الخارجي: {data['external_backup_error'] or 'لا توجد أخطاء مسجلة'}",
+                ]
+                if data['backup_error']:
+                    lines.append(f"تفاصيل فشل النسخة: {data['backup_error']}")
+                result_text.set('\n'.join(lines))
+            except Exception as exc:
+                result_text.set(f"تعذر إكمال الفحص: {exc}")
+        ttk.Button(body, text='إجراء الفحص الآن', command=run_check,
+                   style='Accent.TButton').pack(anchor=E, pady=(12, 0))
+        run_check()
 
     def show_open_exits(self):
         with db_connect() as conn:
@@ -2466,19 +2713,34 @@ class SchoolPassApp:
         for r in rows:
             d=json.loads(r['details_json'] or '{}')
             tree.insert('',END,iid=str(r['id']),values=(r['record_no'],r['student_name'],r['class_name'],r['issued_at'] or r['created_at'],d.get('guardian_name','—'),r['supervisor'] or '—'))
-        ttk.Label(win,text=f"عدد التلاميذ الذين لم تُسجل عودتهم: {len(rows)}",font=(UI_FONT_FAMILY,10,'bold')).pack(pady=(0,8))
-        ttk.Button(win,text='عرض الرخصة المحددة',command=lambda: self.show_record(int(tree.selection()[0])) if tree.selection() else messagebox.showinfo('اختيار', 'حدد رخصة أولًا.', parent=win)).pack(pady=(0,10))
+        # Bottom controls are packed before the expanding table (before=tree) so a short window cannot squeeze them out.
+        count_label = ttk.Label(win,text=f"عدد التلاميذ الذين لم تُسجل عودتهم: {len(rows)}",font=(UI_FONT_FAMILY,10,'bold'))
+        count_label.pack(side='bottom',pady=(0,8),before=tree)
+        ttk.Button(win,text='عرض الرخصة المحددة',command=lambda: self.show_record(int(tree.selection()[0])) if tree.selection() else messagebox.showinfo('اختيار', 'حدد رخصة أولًا.', parent=win)).pack(side='bottom',pady=(0,10),before=count_label)
 
-    def clear_quick_search(self):
-        if hasattr(self, 'quick_search_var'):
-            self.quick_search_var.set('')
-        if getattr(self, '_record_filter_after_id', None) is not None:
+    def open_record_form(self, kind):
+        """Open an issue form once: a repeated click/shortcut focuses the open form instead of stacking duplicates."""
+        forms = self.__dict__.setdefault('_record_forms', {})
+        for key, form in list(forms.items()):
             try:
-                self.root.after_cancel(self._record_filter_after_id)
+                if form.win.winfo_exists():
+                    form.win.lift()
+                    form.win.focus_force()
+                    return form
             except Exception:
                 pass
-            self._record_filter_after_id = None
-        self._apply_record_filter()
+            forms.pop(key, None)
+        form = RecordForm(self, kind)
+        forms[kind] = form
+        return form
+
+    def focus_search(self):
+        """Ctrl+F: the home page no longer has a quick-search box, so open the searchable operations log."""
+        entry = getattr(self, 'quick_search_entry', None)
+        if entry is not None:
+            entry.focus_set()
+            return
+        self.open_logs()
 
     def _schedule_record_filter(self):
         """Filter cached records after a brief pause in typing."""
@@ -2514,29 +2776,6 @@ class SchoolPassApp:
         self.refresh_dashboard()
         self.refresh_home_activity()
 
-    def print_two_selected(self):
-        ids = [int(x) for x in self.tree.selection()]
-        if len(ids) != 2:
-            messagebox.showinfo('اختيار رخصتين', 'حدد رخصتي دخول مختلفتين من الجدول؛ ستظهر كل رخصة في نصف مستقل من ورقة A4. رخص الخروج تُطبع بالطريقة المعتادة بنسختي الحاجب والتلميذ.', parent=self.root)
-            return
-        try:
-            path = core.create_a4_two_record_sheet(ids)
-            records_to_audit = []
-            with db_connect() as conn:
-                conn.execute('BEGIN IMMEDIATE')
-                for rid in ids:
-                    row = conn.execute('SELECT record_no FROM records WHERE id=?', (rid,)).fetchone()
-                    if not row:
-                        raise ValueError('إحدى الرخصتين لم تعد موجودة.')
-                    conn.execute('UPDATE records SET printed_count=printed_count+1 WHERE id=?', (rid,))
-                    records_to_audit.append((rid, row['record_no']))
-            for rid, number in records_to_audit:
-                audit(self.current_user['id'], 'إعداد ورقة A4 لرخصة مستقلة', 'record', str(rid), number)
-            self._show_print_options(path, self.root, title='معاينة ورقة A4 — رخصتان مستقلتان')
-            self.refresh_records()
-        except USER_ERRORS as exc:
-            show_error(self.root, 'تعذر إعداد ورقة A4', exc)
-
     def selected_id(self):
         sel = self.tree.selection()
         return int(sel[0]) if sel else None
@@ -2546,16 +2785,6 @@ class SchoolPassApp:
         if not rid:
             messagebox.showinfo('اختر سجلًا', msg, parent=self.root)
         return rid
-
-    def open_selected_record(self, _event=None):
-        rid = self._need_selection()
-        if rid:
-            self.show_record(rid)
-
-    def reprint_selected(self):
-        rid = self._need_selection()
-        if rid:
-            self._reprint_by_id(rid, self.root)
 
     def show_record(self, record_id: int, offer_print: bool = False):
         row = record_by_id(record_id)
@@ -2696,11 +2925,6 @@ class SchoolPassApp:
             parent.destroy()
         messagebox.showinfo('تم الإلغاء', 'تم إلغاء السجل مع الاحتفاظ به وبأثر التدقيق.', parent=self.root)
 
-    def cancel_selected(self):
-        rid = self._need_selection('حدد السجل المراد إلغاؤه.')
-        if rid:
-            self._cancel_record(rid)
-
     def _return_exit(self, record_id, parent=None):
         try:
             slip = core.return_from_exit(record_id, self.current_user['id'])
@@ -2712,12 +2936,6 @@ class SchoolPassApp:
             parent.destroy()
         self.show_record(slip['id'], offer_print=True)
 
-    def return_selected_exit(self):
-        rid = self._need_selection('حدد تصريح الخروج أولًا.')
-        if rid:
-            self._return_exit(rid)
-
-    # ------------------------------------------------------------ students
     def manage_students(self):
         if self.current_user['role'] != 'admin':
             messagebox.showwarning('صلاحيات محدودة', 'إدارة قائمة التلاميذ واستيرادها متاحة لمدير النظام فقط.', parent=self.root)
@@ -2909,16 +3127,17 @@ class SchoolPassApp:
         history_y = ttk.Scrollbar(history_wrap, orient='vertical', command=tree.yview)
         history_x = ttk.Scrollbar(history_wrap, orient='horizontal', command=tree.xview)
         tree.configure(yscrollcommand=history_y.set, xscrollcommand=history_x.set)
-        tree.pack(side=LEFT, fill=BOTH, expand=True)
-        history_y.pack(side=RIGHT, fill=Y)
         history_x.pack(side='bottom', fill=X)
+        history_y.pack(side=RIGHT, fill=Y)
+        tree.pack(side=LEFT, fill=BOTH, expand=True)
         for r in records:
             typetag = 'late' if r['kind']=='late' else ('absence' if r['kind']=='absence_return' else ('special' if r['kind']=='special_entry' else 'exit'))
             tags = ('cancelled',) if r['status']=='cancelled' else (typetag,)
             tree.insert('', END, iid=str(r['id']), values=(r['record_no'], kind_label(r['kind']), r['issued_at'] or r['created_at'], r['reason'] or '—', status_label(r['status']), r['supervisor'] or '—'), tags=tags)
         tree.bind('<Double-1>', lambda _e: self.show_record(int(tree.selection()[0])) if tree.selection() else None)
-        ttk.Label(win, text='مدة الغياب التراكمية محسوبة من فترات العودة بعد الغياب التي أدخلها المشرف يدويًا، وليست سجل غياب يوميًا تلقائيًا.', wraplength=1000).pack(pady=(4, 9))
-        bar = ttk.Frame(win); bar.pack(fill=X, padx=12, pady=(0, 12))
+        profile_note = ttk.Label(win, text='مدة الغياب التراكمية محسوبة من فترات العودة بعد الغياب التي أدخلها المشرف يدويًا، وليست سجل غياب يوميًا تلقائيًا.', wraplength=1000)
+        profile_note.pack(side='bottom', pady=(4, 9), before=history_wrap)   # bottom bars precede the expanding table
+        bar = ttk.Frame(win); bar.pack(side='bottom', fill=X, padx=12, pady=(0, 12), before=profile_note)
         ttk.Button(bar, text='عرض تفاصيل العملية المحددة', command=lambda: self.show_record(int(tree.selection()[0])) if tree.selection() else messagebox.showinfo('اختيار', 'حدد عملية أولًا.', parent=win), style='Accent.TButton').pack(side=RIGHT, padx=4)
         ttk.Button(bar, text='إغلاق', command=win.destroy).pack(side=RIGHT, padx=4)
 
@@ -3114,6 +3333,7 @@ class SchoolPassApp:
         ttk.Button(bar,text='تصدير كل السجل',command=self.export_records).pack(side=LEFT,padx=3)
         tree.bind('<Double-1>',selected_details); ent.bind('<Return>',lambda _e:apply_filters()); ent.bind('<KeyRelease>',schedule_search)
         refresh()
+        ent.focus_set()
 
     def export_records(self):
         path = filedialog.asksaveasfilename(parent=self.root, title='تصدير سجل العمليات', defaultextension='.csv', filetypes=[('CSV', '*.csv')])
@@ -3544,11 +3764,15 @@ class SchoolPassApp:
                                    'يُنشأ تلقائيًا ملف أمان من البيانات الحالية قبل الاستبدال، ثم يُغلق البرنامج لتسجيل الدخول من جديد.\n\nهل تريد المتابعة؟',
                                    icon='warning', parent=self.root):
             return
+        self._critical_operation = True
         try:
             previous = core.restore_database(source, self.current_user['id'])
         except Exception as exc:  # noqa: BLE001 - shown to the user; data is rolled back by the core
             messagebox.showerror('تعذرت الاستعادة', f'لم تكتمل الاستعادة وبقيت البيانات الحالية كما هي.\n\n{exc}', parent=self.root)
             return
+        finally:
+            self._critical_operation = False
+            self.last_activity = time.time()
         messagebox.showinfo('تمت الاستعادة', f'تمت استعادة قاعدة البيانات.\nحُفظت البيانات السابقة هنا:\n{previous}\n\n'
                             'سيُغلق التطبيق الآن؛ افتحه وسجّل الدخول بحسابات النسخة المستعادة.', parent=self.root)
         self.root.destroy()
@@ -3570,6 +3794,9 @@ class SchoolPassApp:
         secondary = StringVar(value=secondary_saved)
         backup_path = StringVar(value=core.setting('external_backup_path', ''))
         late_threshold = StringVar(value=core.setting('late_alert_threshold', '3'))
+        auto_lock_enabled = BooleanVar(value=core.setting('auto_lock_enabled', '1') != '0')
+        auto_lock_minutes = StringVar(value=core.setting('auto_lock_minutes', '10'))
+        overdue_return_minutes = StringVar(value=core.setting('overdue_return_minutes', '30'))
         rtl_enabled = BooleanVar(value=True)
         ttk.Label(form, text='اسم المؤسسة على الوصول والتصاريح:').pack(anchor=E)
         ttk.Entry(form, textvariable=name, justify='right').pack(fill=X, pady=6)
@@ -3577,13 +3804,15 @@ class SchoolPassApp:
         ttk.Label(form, text='ألوان الواجهة (يمكن تغييرها في أي وقت):', style='Title.TLabel').pack(anchor=E, pady=(14, 5))
         color_row = ttk.Frame(form)
         color_row.pack(fill=X, pady=3)
+        color_row_secondary = ttk.Frame(form)   # one row per colour: four labels + two buttons overflowed one row
+        color_row_secondary.pack(fill=X, pady=3)
         primary_preview = ttk.Label(color_row, text='اللون الرئيسي', width=18, anchor=E)
         primary_preview.pack(side=RIGHT, padx=5)
         primary_value = ttk.Label(color_row, textvariable=primary, width=12, relief='groove', anchor='center', style='ThemePrimary.TLabel')
         primary_value.pack(side=RIGHT, padx=5)
-        secondary_preview = ttk.Label(color_row, text='اللون الثانوي', width=18, anchor=E)
-        secondary_preview.pack(side=RIGHT, padx=(20, 5))
-        secondary_value = ttk.Label(color_row, textvariable=secondary, width=12, relief='groove', anchor='center', style='ThemeSecondary.TLabel')
+        secondary_preview = ttk.Label(color_row_secondary, text='اللون الثانوي', width=18, anchor=E)
+        secondary_preview.pack(side=RIGHT, padx=5)
+        secondary_value = ttk.Label(color_row_secondary, textvariable=secondary, width=12, relief='groove', anchor='center', style='ThemeSecondary.TLabel')
         secondary_value.pack(side=RIGHT, padx=5)
 
         theme_style = ttk.Style(win)
@@ -3602,7 +3831,7 @@ class SchoolPassApp:
         paint_swatch('ThemePrimary.TLabel', primary.get())
         paint_swatch('ThemeSecondary.TLabel', secondary.get())
         ttk.Button(color_row, text='اختيار الرئيسي', command=lambda: choose_color(primary, 'اختر اللون الرئيسي', 'ThemePrimary.TLabel')).pack(side=RIGHT, padx=4)
-        ttk.Button(color_row, text='اختيار الثانوي', command=lambda: choose_color(secondary, 'اختر اللون الثانوي', 'ThemeSecondary.TLabel')).pack(side=RIGHT, padx=4)
+        ttk.Button(color_row_secondary, text='اختيار الثانوي', command=lambda: choose_color(secondary, 'اختر اللون الثانوي', 'ThemeSecondary.TLabel')).pack(side=RIGHT, padx=4)
 
         def reset_theme():
             primary.set(core.DEFAULT_THEME_PRIMARY)
@@ -3612,6 +3841,16 @@ class SchoolPassApp:
         ttk.Button(form, text='استعادة الألوان الافتراضية', command=reset_theme).pack(anchor=E, pady=4)
         ttk.Label(form, text='حد إنذار التأخر المتكرر خلال الشهر (2–20):').pack(anchor=E, pady=(10, 0))
         ttk.Entry(form, textvariable=late_threshold, justify='center', width=8).pack(anchor=E, pady=3)
+        ttk.Label(form, text='تنبيه تأخر عودة التلميذ:', style='Title.TLabel').pack(anchor=E, pady=(14, 4))
+        ttk.Label(form, text='اعتبار تصريح الخروج متأخرًا بعد (5 إلى 240 دقيقة):').pack(anchor=E)
+        ttk.Entry(form, textvariable=overdue_return_minutes, justify='center', width=8).pack(anchor=E, pady=3)
+        ttk.Label(form, text='حماية الجلسة من ترك الحاسوب مفتوحًا:', style='Title.TLabel').pack(anchor=E, pady=(14, 4))
+        ttk.Checkbutton(form, text='تفعيل القفل التلقائي (موصى به)', variable=auto_lock_enabled).pack(anchor=E, pady=3)
+        lock_row = ttk.Frame(form)
+        lock_row.pack(fill=X, pady=3)
+        ttk.Label(lock_row, text='مدة الخمول قبل القفل (دقيقة، من 1 إلى 120):').pack(side=RIGHT, padx=5)
+        ttk.Entry(lock_row, textvariable=auto_lock_minutes, justify='center', width=7).pack(side=RIGHT, padx=5)
+        ttk.Label(form, text='عند القفل تبقى بيانات العمل مفتوحة داخل البرنامج ولا يتم تسجيل الخروج؛ يلزم إدخال كلمة المرور نفسها للمتابعة.', style='Subtitle.TLabel', wraplength=650, justify='right').pack(anchor=E, pady=4)
         ttk.Label(form, text='يُعرض النص العربي تلقائيًا بالاتجاه الصحيح دون إضافة حركات صوتية أو معالجة مكررة.', style='Subtitle.TLabel', wraplength=650).pack(anchor=E, pady=4)
         backup_row = ttk.Frame(form); backup_row.pack(fill=X, pady=(10, 3))
         ttk.Label(backup_row, text='مجلد نسخة احتياطية خارجي (USB أو قرص آخر):').pack(anchor=E)
@@ -3625,7 +3864,9 @@ class SchoolPassApp:
 
         def save():
             try:
-                core.save_preferences_as(self.current_user['id'], name.get(), primary.get(), secondary.get(), late_threshold.get(), backup_path.get(), rtl_enabled.get())
+                core.save_preferences_as(self.current_user['id'], name.get(), primary.get(), secondary.get(),
+                    late_threshold.get(), backup_path.get(), rtl_enabled.get(),
+                    auto_lock_enabled.get(), auto_lock_minutes.get(), overdue_return_minutes.get())
             except USER_ERRORS as exc:
                 show_error(win, 'تعذر الحفظ', exc)
                 return
@@ -3670,7 +3911,8 @@ class SchoolPassApp:
     def check_inactivity(self):
         if not self.root.winfo_exists():
             return
-        if not self._locked and time.time() - self.last_activity > AUTO_LOCK_SECONDS:
+        timeout_seconds = core.idle_lock_timeout_seconds()
+        if timeout_seconds is not None and not self._locked and not self._critical_operation and time.time() - self.last_activity >= timeout_seconds:
             self._locked = True
             self.root.withdraw()  # hide student data completely while locked
             login = LoginDialog(self.root, lock_mode=True, prefill=self.current_user['username'])

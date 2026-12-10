@@ -80,13 +80,19 @@ class MainScrollTests(unittest.TestCase):
         with core.db_connect() as conn:
             user = conn.execute("SELECT * FROM users WHERE id=?", (admin_id,)).fetchone()
         _ROOT.geometry("1180x700")
+        _ROOT.deiconify()
+        _ROOT.update_idletasks()
         ui = app.SchoolPassApp(_ROOT, user)
         try:
+            _ROOT.update()
             ui.open_logs()
             for _ in range(20):
                 _ROOT.update()
             win = [w for w in _ROOT.winfo_children() if isinstance(w, Toplevel)][-1]
-            win.geometry("1300x700"); win.update()
+            win.geometry("1300x700")
+            for _ in range(5):
+                win.update_idletasks()
+                _ROOT.update()
             buttons = []
             def walk(widget):
                 for child in widget.winfo_children():
@@ -97,8 +103,14 @@ class MainScrollTests(unittest.TestCase):
             self.assertGreaterEqual(len(buttons), 8)
             bottom = win.winfo_rooty() + win.winfo_height()
             for button in buttons:
-                self.assertGreaterEqual(button.winfo_width(), 60)
-                self.assertLessEqual(button.winfo_rooty() + button.winfo_height(), bottom)
+                self.assertGreaterEqual(
+                    button.winfo_width(), 60,
+                    f"Button {button.cget('text')!r} is clipped: width={button.winfo_width()}, "
+                    f"parent={button.master}, parent_width={button.master.winfo_width()}, "
+                    f"window_width={win.winfo_width()}"
+                )
+                self.assertLessEqual(button.winfo_rooty() + button.winfo_height(), bottom,
+                                     f"Button {button.cget('text')!r} extends below the window")
         finally:
             for child in list(_ROOT.winfo_children()):
                 child.destroy()
@@ -144,6 +156,53 @@ class MainScrollTests(unittest.TestCase):
                 _ROOT.update()
             self.assertGreater(len(labels()), week_count, "month view must draw more day labels than week view")
         finally:
+            for child in list(_ROOT.winfo_children()):
+                child.destroy()
+
+
+    def _make_ui(self):
+        data = Path(tempfile.mkdtemp(dir=testenv.ROOT)) / "data"
+        for sub in ("prints", "backups", "logs"):
+            (data / sub).mkdir(parents=True, exist_ok=True)
+        core.DATA_DIR, core.DB_PATH, core.LOG_PATH = data, data / "schoolpass.sqlite3", data / "logs" / "schoolpass.log"
+        core.init_db()
+        admin_id, _ = core.bootstrap_admin("director", "المدير", "TestPassword123!")
+        with core.db_connect() as conn:
+            user = conn.execute("SELECT * FROM users WHERE id=?", (admin_id,)).fetchone()
+        return app.SchoolPassApp(_ROOT, user)
+
+    def test_ctrl_f_opens_search_without_error_and_forms_are_not_duplicated(self):
+        """Ctrl+F used to raise AttributeError (no quick_search_entry any more) and every Ctrl+1..4 /
+        tile click stacked another issue form on top of the previous one."""
+        from tkinter import Toplevel
+        errors = []
+        _ROOT.report_callback_exception = lambda exc, val, tb: errors.append(f"{exc.__name__}: {val}")
+        ui = self._make_ui()
+        tops = lambda: [w for w in _ROOT.winfo_children() if isinstance(w, Toplevel)]
+        try:
+            _ROOT.deiconify()          # key events are only delivered to a mapped, focused window
+            for _ in range(20):
+                _ROOT.update()
+            _ROOT.focus_force()
+            _ROOT.update()
+            _ROOT.event_generate("<Control-Key-f>")
+            for _ in range(10):
+                _ROOT.update()
+            self.assertEqual(errors, [])
+            self.assertEqual(len(tops()), 1, "Ctrl+F opens the searchable operations log")
+            for window in tops():
+                window.destroy()
+            for _ in range(3):
+                _ROOT.event_generate("<Control-Key-1>")
+                for _ in range(5):
+                    _ROOT.update()
+            _ROOT.event_generate("<Control-Key-3>")
+            for _ in range(5):
+                _ROOT.update()
+            self.assertEqual(errors, [])
+            self.assertEqual(len(tops()), 1, "repeated shortcuts must focus the open form, not stack new ones")
+        finally:
+            _ROOT.withdraw()
             for child in list(_ROOT.winfo_children()):
                 child.destroy()
 
