@@ -1077,8 +1077,12 @@ def validate_workstation_clock(conn: sqlite3.Connection | None = None, current: 
         latest = db.execute("SELECT MAX(COALESCE(NULLIF(issued_at,''),created_at)) FROM records").fetchone()[0]
         if latest:
             try:
-                latest_dt = datetime.strptime(str(latest)[:19], "%Y-%m-%d %H:%M:%S")
-            except ValueError:
+                # Accept both legacy SQLite timestamps ("YYYY-MM-DD HH:MM:SS")
+                # and ISO-8601 timestamps emitted by now_iso ("YYYY-MM-DDTHH:MM:SS").
+                latest_dt = datetime.fromisoformat(str(latest).strip().replace("Z", "+00:00"))
+                if latest_dt.tzinfo is not None:
+                    latest_dt = latest_dt.astimezone().replace(tzinfo=None)
+            except (TypeError, ValueError):
                 raise ValueError("تعذر التحقق من آخر توقيت محفوظ. راجع قاعدة البيانات قبل إصدار رخصة جديدة.")
             if latest_dt > now + timedelta(minutes=5):
                 raise ValueError("ساعة الحاسوب أقدم من توقيت عملية مسجلة سابقًا. صحّح ساعة Windows ومزامنتها قبل إصدار رخصة جديدة.")
