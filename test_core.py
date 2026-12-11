@@ -81,6 +81,9 @@ class Base(unittest.TestCase):
 
 
 class TestSecurityAndPermissions(Base):
+    def test_release_version_metadata_is_consistent(self):
+        self.assertEqual(core.APP_VERSION, "4.12.0")
+        self.assertEqual((Path(__file__).resolve().parent / "VERSION.txt").read_text(encoding="utf-8").strip(), "4.12.0")
     def test_password_stored_hashed_and_lockout(self):
         with core.db_connect() as c:
             row = c.execute("SELECT salt,password_hash FROM users WHERE username='sup1'").fetchone()
