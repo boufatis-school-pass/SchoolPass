@@ -3837,6 +3837,11 @@ def create_monthly_report_pdf(dest_path, year: int, month: int, user_id) -> Path
 def restore_database(source_path, user_id) -> Path:
     """Replace the live DB with a validated backup. Keeps a safety copy; rolls back on failure.
     Returns the path of the safety copy of the previous data."""
+    # Preserve permission-first behavior and reject unauthorized callers before
+    # inspecting or touching a caller-supplied backup path.
+    with db_connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        _require_admin_locked(conn, user_id)
     source = Path(source_path).resolve()
     if source == DB_PATH.resolve():
         raise ValueError("لا يمكن استعادة قاعدة البيانات الحالية فوق نفسها.")
