@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -128,6 +129,8 @@ class MainScrollTests(unittest.TestCase):
         win.geometry("620x420")
         for _ in range(8):
             _ROOT.update()
+        time.sleep(0.12)  # allow the Windows window manager and delayed centering callback to finish
+        _ROOT.update()
         try:
             owner_center_x = _ROOT.winfo_rootx() + _ROOT.winfo_width() / 2
             owner_center_y = _ROOT.winfo_rooty() + _ROOT.winfo_height() / 2
@@ -143,6 +146,8 @@ class MainScrollTests(unittest.TestCase):
         large.geometry("1800x1200")
         for _ in range(8):
             _ROOT.update()
+        time.sleep(0.12)
+        _ROOT.update()
         try:
             self.assertLessEqual(large.winfo_width(), screen_w + 2)
             self.assertLessEqual(large.winfo_height(), screen_h + 2)
@@ -157,6 +162,8 @@ class MainScrollTests(unittest.TestCase):
         startup.geometry("620x420")
         for _ in range(8):
             _ROOT.update()
+        time.sleep(0.12)
+        _ROOT.update()
         try:
             startup_center_x = startup.winfo_rootx() + startup.winfo_width() / 2
             startup_center_y = startup.winfo_rooty() + startup.winfo_height() / 2
