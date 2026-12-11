@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-EXPECTED = "4.11.0"
+EXPECTED = "4.12.0"
 
 
 def main() -> int:
