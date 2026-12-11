@@ -148,13 +148,23 @@ class MainScrollTests(unittest.TestCase):
             self.assertEqual(combo.tk.globalgetvar(var_name), app.rtl_display("الأسبوع"))
             def labels():
                 return [chart.itemcget(i, "text") for i in chart.find_all() if chart.type(i) == "text"]
-            week_count = len(labels())
-            self.assertIn(app.rtl_display("تأخر"), labels())
+            week_labels = labels()
+            self.assertIn(app.rtl_display("تأخر"), week_labels)
             combo.tk.globalsetvar(var_name, app.rtl_display("الشهر"))   # what picking an entry does
             combo.event_generate("<<ComboboxSelected>>")
             for _ in range(10):
                 _ROOT.update()
-            self.assertGreater(len(labels()), week_count, "month view must draw more day labels than week view")
+            month_labels = labels()
+            # A month view contains only dates from day 1 to today. Early in a
+            # month it can legitimately have fewer visible tick labels than a
+            # 7-day view, so verify the actual month boundaries rather than
+            # assuming the month is always longer than a week.
+            from datetime import date
+            first_day = date.today().replace(day=1).strftime("%d/%m")
+            today_label = date.today().strftime("%d/%m")
+            self.assertIn(first_day, month_labels)
+            self.assertIn(today_label, month_labels)
+            self.assertNotEqual(month_labels, week_labels, "selecting month must redraw the chart with month dates")
         finally:
             for child in list(_ROOT.winfo_children()):
                 child.destroy()
