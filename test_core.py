@@ -783,6 +783,24 @@ class TestBackupRestore(Base):
             self.assertEqual(c.execute("SELECT COUNT(*) FROM records").fetchone()[0], 1)
         u, _ = core.authenticate("director", PW); self.assertIsNotNone(u)
 
+    def test_restore_cleans_staging_file_when_source_copy_fails(self):
+        core.create_late_slip(self.s1, self.sup, "يجب أن تبقى البيانات")
+        source = self.tmp / "source.sqlite3"
+        core.backup_database(source, self.admin)
+        stage = core.DATA_DIR / "backups" / f"restore_candidate_{datetime.now().strftime('%Y%m%d_%H%M%S')}.sqlite3"
+        real_copy = core._copy_db
+        def fail_after_partial_copy(src, dst):
+            if Path(dst) == stage:
+                Path(dst).write_bytes(b"partial")
+                raise OSError("simulated interrupted copy")
+            return real_copy(src, dst)
+        with mock.patch.object(core, "_copy_db", side_effect=fail_after_partial_copy):
+            with self.assertRaises(OSError):
+                core.restore_database(source, self.admin)
+        self.assertFalse(stage.exists())
+        with core.db_connect() as c:
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM records").fetchone()[0], 1)
+
     def test_restore_rolls_back_when_final_validation_fails(self):
         core.create_late_slip(self.s1, self.sup, "حالي")
         bak = core.backup_database(self.tmp / "ok.sqlite3", self.admin)
