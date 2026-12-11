@@ -76,8 +76,8 @@ def test_launcher_tiles_reflow_for_common_screen_widths():
 
 
 def test_launcher_tile_labels_are_arabic_and_mixed_text_is_preserved():
-    labels = ("الوصول السريع", "رخصة دخول — تأخر", "تصريح خروج", "عودة بعد الغياب",
-              "دخول خاص", "سجل العمليات", "الإحصائيات", "إدارة التلاميذ")
+    labels = ("الوصول السريع", "رخصة دخول — تأخر", "رخصة خروج استثنائي", "عودة بعد الغياب",
+              "دخول خاص", "سجل العمليات", "الإحصاءات", "إدارة التلاميذ")
     for label in labels:
         assert any(chr(0x0600) <= char <= chr(0x06ff) for char in label)
     version_file = Path(__file__).with_name("VERSION.txt").read_text(encoding="utf-8").strip()
