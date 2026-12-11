@@ -227,7 +227,10 @@ def _install_toplevel_background():
                                 opened_full = False
                         if not opened_full:
                             _center_toplevel(window)
-                    self.after_idle(finish_geometry)
+                    # Wait until the native window manager has mapped the
+                    # Toplevel; centering during the idle phase can be
+                    # overwritten by the first Windows placement event.
+                    self.after(80, finish_geometry)
             except Exception:
                 pass
             return result
