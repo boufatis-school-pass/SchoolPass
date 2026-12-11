@@ -499,22 +499,47 @@ def bootstrap_admin(username: str, display_name: str, password: str) -> tuple[in
 
 
 def create_user_as(actor, username: str, display_name: str, password: str, role: str = "supervisor") -> int:
-    admin = require_admin(actor)
-    uid = _insert_user(username, display_name, password, role)
-    audit(admin["id"], "إنشاء حساب مستخدم", "user", uid, f"{username.strip()} ({role})")
-    return uid
+    actor_id = _uid(actor)
+    username, display_name = username.strip(), display_name.strip()
+    if not username or not display_name:
+        raise ValueError("أدخل اسم الدخول والاسم الظاهر.")
+    if role not in ("admin", "supervisor"):
+        raise ValueError("دور غير صالح.")
+    validate_password(password, username)
+    salt, digest = password_digest(password)
+    with db_connect() as conn:
+        # Re-check authority under the same write lock as insertion.
+        conn.execute("BEGIN IMMEDIATE")
+        admin = conn.execute("SELECT id,role,active FROM users WHERE id=?", (actor_id,)).fetchone()
+        if admin is None or not admin["active"] or admin["role"] != "admin":
+            raise PermissionDenied("الحساب غير موجود أو موقوف أو لا يملك صلاحية المدير.")
+        if conn.execute("SELECT 1 FROM users WHERE username=? COLLATE NOCASE", (username,)).fetchone():
+            raise ValueError("اسم الدخول مستخدم بالفعل.")
+        cur = conn.execute("INSERT INTO users(username,display_name,role,salt,password_hash,created_at) VALUES(?,?,?,?,?,?)",
+                           (username, display_name, role, salt, digest, now_iso()))
+        uid = cur.lastrowid
+        conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+                     (now_iso(), actor_id, "إنشاء حساب مستخدم", "user", str(uid), f"{username} ({role})"))
+        return uid
 
 
 def reset_password_as(actor, target_id: int, new_password: str) -> None:
-    admin = require_admin(actor)
-    target = get_user(target_id)
-    if target is None:
-        raise ValueError("المستخدم غير موجود.")
-    validate_password(new_password, target["username"])
-    salt, digest = password_digest(new_password)
+    actor_id, target_id = _uid(actor), int(target_id)
     with db_connect() as conn:
-        conn.execute("UPDATE users SET salt=?,password_hash=?,failed_count=0,lock_until=0 WHERE id=?", (salt, digest, target["id"]))
-    audit(admin["id"], "إعادة تعيين كلمة مرور", "user", target["id"], target["username"])
+        # Serialize authority validation, target lookup and password update.
+        conn.execute("BEGIN IMMEDIATE")
+        admin = conn.execute("SELECT id,role,active FROM users WHERE id=?", (actor_id,)).fetchone()
+        if admin is None or not admin["active"] or admin["role"] != "admin":
+            raise PermissionDenied("الحساب غير موجود أو موقوف أو لا يملك صلاحية المدير.")
+        target = conn.execute("SELECT id,username FROM users WHERE id=?", (target_id,)).fetchone()
+        if target is None:
+            raise ValueError("المستخدم غير موجود.")
+        validate_password(new_password, target["username"])
+        salt, digest = password_digest(new_password)
+        conn.execute("UPDATE users SET salt=?,password_hash=?,failed_count=0,lock_until=0 WHERE id=?",
+                     (salt, digest, target_id))
+        conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+                     (now_iso(), actor_id, "إعادة تعيين كلمة مرور", "user", str(target_id), target["username"]))
 
 
 def set_user_active_as(actor, target_id: int, active: bool) -> None:
