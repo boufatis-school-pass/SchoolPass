@@ -3750,10 +3750,12 @@ def restore_database(source_path, user_id) -> Path:
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     stage = DATA_DIR / "backups" / f"restore_candidate_{stamp}.sqlite3"
     previous = DATA_DIR / "backups" / f"before_restore_{stamp}.sqlite3"
-    # Never validate legacy schemas against the newest columns before migrating them.
-    _copy_db(source, stage)
+    # Keep staging inside the protected block: even a failed/interrupted source
+    # copy must not leave a misleading restore_candidate file behind.
     replaced = False
     try:
+        # Never validate legacy schemas against the newest columns before migrating them.
+        _copy_db(source, stage)
         _migrate_staged_database(stage)
         validate_database(stage)
         _copy_db(DB_PATH, previous)  # safety copy of current data
