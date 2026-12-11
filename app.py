@@ -37,9 +37,12 @@ _INSTANCE_LOCK = None
 # ---------------------------------------------------------------- UI helpers
 def _dialog_accent_color() -> str:
     try:
-        return core.get_theme_colors()[0]
+        primary, _secondary = core.get_theme_colors()
+        # The old default blue is replaced by the new emerald identity while
+        # administrator-selected accent colors remain respected.
+        return "#16836F" if primary.upper() == "#185A8D" else primary
     except Exception:
-        return "#185A8D"
+        return "#16836F"
 
 
 def _center_toplevel(win) -> None:
@@ -90,11 +93,11 @@ def add_dialog_header(parent, title: str, subtitle: str = ""):
 def _window_background() -> str:
     try:
         if core.setting('theme', 'light') == 'dark':
-            return '#17211E'
+            return '#111827'
         _primary, secondary = core.get_theme_colors()
-        return secondary
+        return _blend_color(secondary, '#F3F5F7', 0.12)
     except Exception:
-        return '#F2F6F4'
+        return '#F3F5F7'
 
 
 def application_asset_path(name: str) -> Path:
@@ -144,6 +147,17 @@ def _shade(hex_color: str, factor: float = 0.82) -> str:
     return '#%02X%02X%02X' % tuple(max(0, min(255, int(c * factor))) for c in rgb)
 
 
+def _blend_color(color: str, neutral: str = '#F3F5F7', strength: float = 0.12) -> str:
+    """Blend a saved accent into a neutral surface without overpowering the UI."""
+    try:
+        a = [int(color.lstrip('#')[i:i + 2], 16) for i in (0, 2, 4)]
+        b = [int(neutral.lstrip('#')[i:i + 2], 16) for i in (0, 2, 4)]
+        return '#%02X%02X%02X' % tuple(round(base * (1 - strength) + tint * strength)
+                                         for tint, base in zip(a, b))
+    except (TypeError, ValueError, IndexError):
+        return neutral
+
+
 def _text_on(hex_color: str) -> str:
     return core.text_color_for(hex_color)
 
@@ -187,7 +201,15 @@ def _install_toplevel_background():
             result = original_geometry(self, *args)
             try:
                 if args and isinstance(args[0], str) and re.fullmatch(r'\d+x\d+', args[0]):
-                    self.after_idle(lambda window=self: _center_toplevel(window))
+                    def finish_geometry(window=self):
+                        try:
+                            sw = int(window.winfo_screenwidth() or 1366)
+                            sh = int(window.winfo_screenheight() or 768)
+                            window.maxsize(max(360, sw - 70), max(300, sh - 90))
+                        except Exception:
+                            pass
+                        _center_toplevel(window)
+                    self.after_idle(finish_geometry)
             except Exception:
                 pass
             return result
@@ -258,8 +280,10 @@ def make_style(root: Tk, primary: str | None = None, secondary: str | None = Non
         saved_primary, saved_secondary = '#103E34', '#F2F6F4'
     # SchoolPass 4.11 visual identity: calm emerald + neutral surfaces.
     # Keep legacy institutional colors from recoloring the entire application chrome.
-    primary_color = primary or '#16836F'
-    secondary_color = secondary or '#F4F6F8'
+    # Preserve an administrator's custom accent. Only migrate the untouched
+    # legacy blue default to the new emerald product identity.
+    primary_color = primary or ('#16836F' if saved_primary.upper() == '#185A8D' else saved_primary)
+    secondary_color = secondary or saved_secondary
     try:
         primary_color = core._validate_hex_color(primary_color, 'اللون الرئيسي')
         secondary_color = core._validate_hex_color(secondary_color, 'اللون الثانوي')
@@ -268,7 +292,7 @@ def make_style(root: Tk, primary: str | None = None, secondary: str | None = Non
     if dark:
         palette = {
             'bg': '#111827', 'surface': '#1B2535', 'ink': '#F3F6FA', 'muted': '#AAB6C5',
-            'green': '#0F766E', 'green2': '#36B89C', 'green_soft': '#203B43',
+            'green': _shade(primary_color, 0.58), 'green2': primary_color, 'green_soft': '#203B43',
             'gold': '#E5B85C', 'border': '#334155', 'sidebar_text': '#F8FAFC',
             'sidebar_muted': '#B9C6D5', 'alert_bg': '#49351F', 'alert_fg': '#FFD49B',
             'good_bg': '#173D35', 'good_fg': '#9CE4CA', 'field': '#202D40',
@@ -276,13 +300,14 @@ def make_style(root: Tk, primary: str | None = None, secondary: str | None = Non
         }
     else:
         palette = {
-            'bg': '#F3F5F7', 'surface': '#FFFFFF', 'ink': '#17212B', 'muted': '#64748B',
-            'green': '#116B5B', 'green2': '#16836F', 'green_soft': '#E5F3EF',
+            'bg': _blend_color(secondary_color, '#F3F5F7', 0.12), 'surface': '#FFFFFF', 'ink': '#17212B', 'muted': '#64748B',
+            'green': _shade(primary_color, 0.78), 'green2': primary_color, 'green_soft': '#E5F3EF',
             'gold': '#E6B85C', 'border': '#E2E8F0', 'sidebar_text': '#FFFFFF',
             'sidebar_muted': '#C8D8D5', 'alert_bg': '#FFF5E8', 'alert_fg': '#92520A',
             'good_bg': '#E8F5EE', 'good_fg': '#176B4B', 'field': '#FFFFFF',
             'heading': '#F0F3F6', 'selected': '#DCEFE9', 'canvas': '#FFFFFF'
         }
+    root._schoolpass_palette = dict(palette)
     bg, surface, ink, muted = palette['bg'], palette['surface'], palette['ink'], palette['muted']
     green, green2, gold, border = palette['green'], palette['green2'], palette['gold'], palette['border']
     root.configure(background=bg)
@@ -1782,8 +1807,8 @@ class SchoolPassApp:
         shell.pack(fill=BOTH, expand=True)
 
         dark_sidebar = core.setting('theme', 'light') == 'dark'
-        saved_sidebar_primary, _saved_sidebar_secondary = core.get_theme_colors()
-        sidebar_bg = '#152B35' if dark_sidebar else '#155F55'
+        palette = getattr(self.root, '_schoolpass_palette', {})
+        sidebar_bg = palette.get('green', '#0F766E' if dark_sidebar else '#116B5B')
         sidebar_scroll = ScrollableFrame(shell, inner_style='Sidebar.TFrame',
                                          canvas_background=sidebar_bg, width=250)
         sidebar_scroll.pack(side=RIGHT, fill=Y)
@@ -1791,7 +1816,7 @@ class SchoolPassApp:
         self.sidebar_scroll = sidebar_scroll
         sidebar = sidebar_scroll.inner
         nav_text = '#FFFFFF'
-        nav_hover = '#28624E' if dark_sidebar else '#1B5B4A'
+        nav_hover = '#205B53' if dark_sidebar else '#1A7869'
         brand = ttk.Frame(sidebar, style='Sidebar.TFrame')
         brand.pack(fill=X, padx=16, pady=(22, 16))
         ttk.Label(brand, text='SchoolPass', style='SidebarTitle.TLabel').pack(anchor=E)
