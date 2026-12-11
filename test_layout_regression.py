@@ -151,6 +151,19 @@ class MainScrollTests(unittest.TestCase):
         finally:
             large.destroy()
             _ROOT.withdraw()
+        # Login/setup dialogs can be created while the Tk root is withdrawn.
+        # They must center on the screen, not around the hidden 1x1 root.
+        startup = Toplevel(_ROOT)
+        startup.geometry("620x420")
+        for _ in range(8):
+            _ROOT.update()
+        try:
+            startup_center_x = startup.winfo_rootx() + startup.winfo_width() / 2
+            startup_center_y = startup.winfo_rooty() + startup.winfo_height() / 2
+            self.assertLessEqual(abs(startup_center_x - screen_w / 2), 24)
+            self.assertLessEqual(abs(startup_center_y - screen_h / 2), 24)
+        finally:
+            startup.destroy()
 
     def test_stats_period_selector_is_shaped_and_actually_switches_the_chart(self):
         """The period combobox showed raw (reversed) Arabic and its selection never matched the logical
