@@ -3573,8 +3573,8 @@ class SchoolPassApp:
         text_widget=__import__('tkinter').Text(
             frame, wrap='word', font=(UI_FONT_FAMILY,10), height=14,
             background=('#223147' if dark_charts else '#F8FAFC'),
-            foreground=('#E8EEF5' if dark_charts else '#243244'),
-            insertbackground=('#E8EEF5' if dark_charts else '#243244'),
+            foreground=chart_ink,
+            insertbackground=chart_ink,
             relief='flat', bd=0, padx=12, pady=10, spacing1=2, spacing3=4)
         text_widget.tag_configure('rtl', justify='right', lmargin1=8, lmargin2=8, rmargin=8)
         sb=ttk.Scrollbar(frame,command=text_widget.yview);text_widget.configure(yscrollcommand=sb.set)
