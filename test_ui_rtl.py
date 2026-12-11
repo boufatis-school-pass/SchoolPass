@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Regression tests for Arabic display and logical data handling in Tk widgets."""
 from pathlib import Path
+from unittest.mock import patch
 import tkinter as tk
 from tkinter import ttk
 
@@ -65,6 +66,29 @@ def test_arabic_display_keeps_mixed_numbers_and_latin_text():
     visual = app.rtl_display('رقم الرخصة 123 - SchoolPass')
     assert '123' in visual
     assert 'SchoolPass' in visual
+
+
+def test_light_and_dark_palettes_use_modern_surfaces_and_preserve_custom_accents():
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        with patch.object(app.core, 'setting', side_effect=lambda key, default='': 'dark' if key == 'theme' else default), \
+             patch.object(app.core, 'get_theme_colors', return_value=('#185A8D', '#F2F5F9')):
+            app.make_style(root)
+            dark = root._schoolpass_palette
+            assert dark['bg'] == '#111827'
+            assert dark['surface'] == '#1B2535'
+            assert dark['green2'] == '#16836F'  # migrate the untouched legacy blue default
+
+        with patch.object(app.core, 'setting', side_effect=lambda key, default='': 'light' if key == 'theme' else default), \
+             patch.object(app.core, 'get_theme_colors', return_value=('#946D3A', '#F2F5F9')):
+            app.make_style(root)
+            light = root._schoolpass_palette
+            assert light['surface'] == '#FFFFFF'
+            assert light['green2'] == '#946D3A'  # administrator-selected accent is retained
+            assert light['bg'] != '#946D3A'       # the secondary color never floods the whole screen
+    finally:
+        root.destroy()
 
 
 def test_launcher_tiles_reflow_for_common_screen_widths():
