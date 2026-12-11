@@ -417,6 +417,15 @@ def make_style(root: Tk, primary: str | None = None, secondary: str | None = Non
 
 RTL_SHAPING_ENABLED = True
 
+def _audit_row_matches(values, query: str) -> bool:
+    """Match an audit row against Arabic/Latin text and normalise Arabic-Indic digits."""
+    normalized_query = core.normalize_digits(str(query or "")).strip().casefold()
+    if not normalized_query:
+        return True
+    searchable = core.normalize_digits(" ".join(str(value or "") for value in values)).casefold()
+    return normalized_query in searchable
+
+
 def rtl_display(value) -> str:
     """Return a Tk-ready Arabic visual string exactly once; preserve logical data elsewhere."""
     text = str(value if value is not None else '')
@@ -4002,16 +4011,25 @@ class SchoolPassApp:
         if self.current_user['role'] != 'admin':
             return
         win = Toplevel(self.root)
-        win.title('سجل الأنشطة الإدارية')
-        win.geometry('1050x600')
+        configure_window(win, 'سجل الأنشطة الإدارية', '1120x660')
         win.transient(self.root)
+        add_dialog_header(win, 'سجل الأنشطة الإدارية',
+                          'سجل غير قابل للتعديل؛ ابحث باسم المستخدم أو نوع العملية أو التاريخ أو تفاصيلها')
         cols = ('happened_at', 'username', 'action', 'target_type', 'target_id', 'description')
-        tree = ttk.Treeview(win, columns=cols, show='headings')
+        filter_bar = ttk.Frame(win, style='DialogBody.TFrame')
+        filter_bar.pack(fill=X, padx=16, pady=(12, 0))
+        ttk.Label(filter_bar, text='بحث في السجل:', style='DialogPrompt.TLabel').pack(side=RIGHT, padx=(0, 8))
+        filter_var = StringVar()
+        search_entry = ttk.Entry(filter_bar, textvariable=filter_var, justify='right')
+        search_entry.pack(side=RIGHT, fill=X, expand=True, padx=6)
+        count_label = ttk.Label(filter_bar, text='جاري التحميل…', style='DialogHint.TLabel')
+        count_label.pack(side=LEFT, padx=8)
+        table_wrap = ttk.Frame(win, style='DialogBody.TFrame')
+        table_wrap.pack(fill=BOTH, expand=True, padx=12, pady=12)
+        tree = ttk.Treeview(table_wrap, columns=cols, show='headings')
         for col, title, width in [('happened_at', 'التاريخ والوقت', 155), ('username', 'المستخدم', 120), ('action', 'العملية', 190), ('target_type', 'النوع', 90), ('target_id', 'المعرف', 90), ('description', 'التفاصيل', 370)]:
             tree.heading(col, text=title)
             tree.column(col, width=width, anchor=E)
-        table_wrap = ttk.Frame(win)
-        table_wrap.pack(fill=BOTH, expand=True, padx=12, pady=12)
         audit_y = ttk.Scrollbar(table_wrap, orient='vertical', command=tree.yview)
         audit_x = ttk.Scrollbar(table_wrap, orient='horizontal', command=tree.xview)
         tree.configure(yscrollcommand=audit_y.set, xscrollcommand=audit_x.set)
@@ -4020,8 +4038,25 @@ class SchoolPassApp:
         tree.pack(side=LEFT, fill=BOTH, expand=True)
         with db_connect() as conn:
             rows = conn.execute('SELECT a.*,u.username FROM audit_logs a LEFT JOIN users u ON a.user_id=u.id ORDER BY a.id DESC LIMIT 2000').fetchall()
-        for r in rows:
-            tree.insert('', END, values=(r['happened_at'], r['username'] or '—', r['action'], r['target_type'], r['target_id'], r['description']))
+        rendered_rows = [
+            (r['happened_at'], r['username'] or '—', r['action'],
+             r['target_type'], r['target_id'], r['description'])
+            for r in rows
+        ]
+
+        def refresh_filter(*_):
+            query = filter_var.get()
+            for item in tree.get_children(''):
+                tree.delete(item)
+            visible = [values for values in rendered_rows if _audit_row_matches(values, query)]
+            for values in visible:
+                tree.insert('', END, values=values)
+            count_label.configure(text=f'عرض {len(visible)} من {len(rendered_rows)} سجل')
+
+        filter_var.trace_add('write', refresh_filter)
+        refresh_filter()
+        search_entry.focus_set()
+
 
     # ------------------------------------------------------------ session
     def check_inactivity(self):
