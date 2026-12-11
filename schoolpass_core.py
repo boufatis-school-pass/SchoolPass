@@ -1108,7 +1108,7 @@ def create_record(kind: str, student, user_id, reason: str = "", details: dict |
                   related_record_id: int | None = None) -> sqlite3.Row:
     if kind not in RECORD_KINDS:
         raise ValueError("نوع سجل غير معروف.")
-    user = require_user(user_id)
+    actor_id = _uid(user_id)
     if student is None:
         raise ValueError("يجب اختيار التلميذ.")
     if len((reason or "").strip()) > 200:
@@ -1117,7 +1117,10 @@ def create_record(kind: str, student, user_id, reason: str = "", details: dict |
         if len(str((details or {}).get(key, ""))) > 80:
             raise ValueError("اسم ولي الأمر أو صلته طويل جدًا (الحد الأقصى 80 حرفًا).")
     with db_connect() as conn:
-        conn.execute("BEGIN IMMEDIATE")  # serialises numbering between sessions
+        conn.execute("BEGIN IMMEDIATE")  # permission check and write are serialized together
+        user = conn.execute("SELECT id,active FROM users WHERE id=?", (actor_id,)).fetchone()
+        if user is None or not user["active"]:
+            raise PermissionDenied("الحساب غير موجود أو موقوف.")
         row = _insert_record(conn, kind, student["student_key"], student_name(student), student["class_name"],
                              user["id"], reason, details, related_record_id)
         conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
@@ -1445,12 +1448,15 @@ def find_recent_duplicate(student_key: str, kind: str, window_seconds: int = 300
 
 
 def cancel_record(record_id: int, user_id, reason: str) -> sqlite3.Row:
-    user = require_user(user_id)
+    actor_id = _uid(user_id)
     reason = (reason or "").strip()
     if not reason:
         raise ValueError("لا يمكن الإلغاء دون تسجيل السبب.")
     with db_connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        user = conn.execute("SELECT id,active FROM users WHERE id=?", (actor_id,)).fetchone()
+        if user is None or not user["active"]:
+            raise PermissionDenied("الحساب غير موجود أو موقوف.")
         row = conn.execute("SELECT * FROM records WHERE id=?", (record_id,)).fetchone()
         if not row:
             raise ValueError("السجل غير موجود.")
@@ -1467,9 +1473,12 @@ def cancel_record(record_id: int, user_id, reason: str) -> sqlite3.Row:
 
 def return_from_exit(record_id: int, user_id) -> sqlite3.Row:
     """Atomically mark a valid exit permit as returned and issue the linked entry slip."""
-    user = require_user(user_id)
+    actor_id = _uid(user_id)
     with db_connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        user = conn.execute("SELECT id,active FROM users WHERE id=?", (actor_id,)).fetchone()
+        if user is None or not user["active"]:
+            raise PermissionDenied("الحساب غير موجود أو موقوف.")
         permit = conn.execute("SELECT * FROM records WHERE id=?", (record_id,)).fetchone()
         if not permit or permit["kind"] != "exit_permit":
             raise ValueError("السجل ليس رخصة خروج استثنائي.")
