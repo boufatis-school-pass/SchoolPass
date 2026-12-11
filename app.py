@@ -63,8 +63,15 @@ def _center_toplevel(win) -> None:
         try:
             if parent is not None and parent.winfo_exists():
                 parent.update_idletasks()
-                x = int(parent.winfo_rootx()) + (int(parent.winfo_width()) - width) // 2
-                y = int(parent.winfo_rooty()) + (int(parent.winfo_height()) - height) // 2
+                parent_width = int(parent.winfo_width())
+                parent_height = int(parent.winfo_height())
+                # At application startup the hidden root can be only 1x1.
+                # Center against an owner only when that owner is actually visible.
+                if parent.winfo_viewable() and parent_width > 1 and parent_height > 1:
+                    x = int(parent.winfo_rootx()) + (parent_width - width) // 2
+                    y = int(parent.winfo_rooty()) + (parent_height - height) // 2
+                else:
+                    x, y = (screen_w - width) // 2, (screen_h - height) // 2
             else:
                 x, y = (screen_w - width) // 2, (screen_h - height) // 2
         except Exception:
