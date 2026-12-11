@@ -1489,7 +1489,7 @@ class SchoolPassApp:
         self.root.bind('<F11>', lambda _e: self.toggle_fullscreen())
         self.root.bind('<Escape>', lambda _e: self.leave_fullscreen())
         role = 'مدير النظام' if user['role'] == 'admin' else 'مشرف'
-        self.base_status = f"المستخدم: {user['display_name']} ({role})  |  قاعدة البيانات محلية  |  رمز QR ثابت؛ لا توجد خدمة QR خلفية"
+        self.base_status = f"المستخدم: {user['display_name']} ({role})  |  قاعدة البيانات محلية  |  رمز QR ثابت ويعمل دون اتصال بالإنترنت"
         self.status_text.set(self.base_status)
         self.refresh_records()
         self.root.bind_all('<Key>', self.touch)
@@ -1925,13 +1925,13 @@ class SchoolPassApp:
         ])
         if self.current_user['role'] == 'admin':
             add_group('admin','إدارة النظام',[
-                ('التقرير اليومي التفصيلي A4',self.daily_summary),
+                ('التقرير اليومي التفصيلي (A4)',self.daily_summary),
                 ('إدارة الأساتذة والمواد',self.manage_teachers),
                 ('المستخدمون والصلاحيات',self.manage_users),
                 ('النسخ الاحتياطي والاستعادة',self.backup_db),
                 ('إعدادات المؤسسة والطباعة',self.settings_dialog),
-                ('سجل التدقيق',self.audit_view),
-                ('صحة النظام',self.show_system_health),
+                ('سجل الأنشطة الإدارية',self.audit_view),
+                ('حالة النظام والنسخ الاحتياطية',self.show_system_health),
             ])
         ttk.Frame(sidebar, style='Sidebar.TFrame').pack(fill=BOTH, expand=True)
         ttk.Label(sidebar, text=f'الإصدار الرسمي {APP_VERSION}', style='SidebarSub.TLabel').pack(anchor=E, padx=16, pady=14)
@@ -1949,7 +1949,7 @@ class SchoolPassApp:
         right_head = ttk.Frame(header)
         right_head.pack(fill=X, expand=True)
         ttk.Label(right_head, text=setting('school_name', SCHOOL_NAME), style='Title.TLabel').pack(anchor=E)
-        ttk.Label(right_head, text='منصة إدارية لتصاريح الدخول والخروج وسجل المتابعة',
+        ttk.Label(right_head, text='منصة تسيير رخص التلاميذ ومتابعة الدخول والخروج',
                   style='Subtitle.TLabel').pack(anchor=E, pady=(3, 0))
         toolbar = ttk.Frame(header)
         toolbar.pack(fill=X, pady=(7, 0))
@@ -1959,7 +1959,7 @@ class SchoolPassApp:
         self.maximize_button.pack(side=LEFT, padx=2)
         self.refresh_button = ttk.Button(controls, text='⟳  تحديث البيانات', command=self.refresh_all)
         self.refresh_button.pack(side=LEFT, padx=2)
-        self.update_button = ttk.Button(controls, text='بحث عن تحديثات', command=self.check_for_updates)
+        self.update_button = ttk.Button(controls, text='التحقق من وجود تحديثات', command=self.check_for_updates)
         self.update_button.pack(side=LEFT, padx=2)
         self.theme_button = ttk.Button(controls, text=('☀  الوضع النهاري' if core.setting('theme', 'light') == 'dark' else '☾  الوضع الليلي'), command=self.toggle_theme)
         self.theme_button.pack(side=LEFT, padx=2)
@@ -1976,10 +1976,10 @@ class SchoolPassApp:
         ttk.Label(launcher_head, text='الوصول السريع', style='Section.TLabel').pack(side=RIGHT, padx=(0, 10))
         if self.current_user['role'] == 'admin':
             self.customize_button = ttk.Button(
-                launcher_head, text='⚙  إدارة تصميم لوحة القيادة',
+                launcher_head, text='⚙  تخصيص لوحة القيادة',
                 command=self.customize_dashboard, style='Accent.TButton')
             self.customize_button.pack(side=RIGHT, padx=8)
-        ttk.Label(launcher_head, text='يمكنك إدارة البطاقات وتغيير ترتيبها ومظهرها',
+        ttk.Label(launcher_head, text='رتّب البطاقات، وأظهر ما تحتاج إليه، وأخفِ ما لا تستخدمه',
                   style='Hint.TLabel').pack(side=LEFT)
 
         # Keep the grid-managed tiles in their own child frame. The launcher
@@ -1997,11 +1997,11 @@ class SchoolPassApp:
              lambda: self.open_record_form('exit_permit'), '#E8F7F0', '#C9EBDD', '#176342'),
             ('↩', 'عودة بعد الغياب', 'تسجيل عودة التلميذ',
              lambda: self.open_record_form('absence_return'), '#FFF4E5', '#F9E2BD', '#805018'),
-            ('⚑', 'دخول خاص', 'حالات الطرد أو الدخول الإداري',
+            ('⚑', 'دخول خاص', 'حالات الطرد أو الدخول لأسباب إدارية',
              lambda: self.open_record_form('special_entry'), '#F2EDFF', '#E0D5FF', '#573A91'),
             ('⌕', 'سجل العمليات', 'عرض السجلات والبحث والتصفية',
              self.open_logs, '#E7F8FA', '#C8EDF0', '#17616B'),
-            ('▤', 'الإحصائيات', 'مؤشرات الأداء وتحليل النتائج',
+            ('▤', 'الإحصاءات', 'مؤشرات الأداء وتحليل النتائج',
              self.show_stats, '#FFF0F1', '#F9D5DA', '#8B3341'),
         ]
         if self.current_user['role'] == 'admin':
@@ -2115,8 +2115,8 @@ class SchoolPassApp:
         intervention_head.pack(fill=X)
         ttk.Label(intervention_head, text='حالات تحتاج تدخلاً', style='Section.TLabel').pack(side=RIGHT)
         ttk.Button(intervention_head, text='الخروج المتأخر', command=self.show_open_exits).pack(side=LEFT, padx=3)
-        ttk.Button(intervention_head, text='رخص غير مطبوعة', command=lambda: self.show_intervention_list('unprinted')).pack(side=LEFT, padx=3)
-        ttk.Button(intervention_head, text='تأخر متكرر', command=lambda: self.show_intervention_list('repeated_late')).pack(side=LEFT, padx=3)
+        ttk.Button(intervention_head, text='رخص لم تُطبع', command=lambda: self.show_intervention_list('unprinted')).pack(side=LEFT, padx=3)
+        ttk.Button(intervention_head, text='التأخر المتكرر', command=lambda: self.show_intervention_list('repeated_late')).pack(side=LEFT, padx=3)
         self.intervention_text = DisplayStringVar(value='جارٍ فحص الحالات المفتوحة...')
         ttk.Label(intervention, textvariable=self.intervention_text, style='Subtitle.TLabel',
                   justify='right', wraplength=900).pack(fill=X, anchor=E, pady=(5, 0))
@@ -2167,7 +2167,7 @@ class SchoolPassApp:
             messagebox.showwarning('صلاحيات غير كافية', 'هذه الوظيفة متاحة لمدير النظام فقط.', parent=self.root)
             return
         win = Toplevel(self.root)
-        win.title('مركز إدارة تصميم لوحة القيادة')
+        win.title('مركز تخصيص لوحة القيادة')
         win.geometry('820x620')
         win.minsize(700, 540)
         win.transient(self.root)
@@ -2178,7 +2178,7 @@ class SchoolPassApp:
         prefs.setdefault('labels', {})
         prefs.setdefault('colors', {})
         keys = ['رخصة دخول — تأخر', 'تصريح خروج', 'عودة بعد الغياب', 'دخول خاص',
-                'سجل العمليات', 'الإحصائيات', 'إدارة التلاميذ', 'التقرير اليومي',
+                'سجل العمليات', 'الإحصاءات', 'إدارة التلاميذ', 'التقرير اليومي',
                 'الأساتذة والمواد', 'إعدادات المؤسسة']
         order = prefs.get('order', [])
         keys.sort(key=lambda key: order.index(key) if key in order else 999)
@@ -2265,7 +2265,7 @@ class SchoolPassApp:
         def reset():
             prefs.update({'order': [], 'hidden': [], 'labels': {}, 'colors': {}})
             keys[:] = ['رخصة دخول — تأخر', 'تصريح خروج', 'عودة بعد الغياب', 'دخول خاص',
-                       'سجل العمليات', 'الإحصائيات', 'إدارة التلاميذ', 'التقرير اليومي',
+                       'سجل العمليات', 'الإحصاءات', 'إدارة التلاميذ', 'التقرير اليومي',
                        'الأساتذة والمواد', 'إعدادات المؤسسة']
             render()
         ttk.Button(footer, text='استعادة التصميم الأصلي', command=reset).pack(side=RIGHT)
@@ -2328,7 +2328,7 @@ class SchoolPassApp:
         if hasattr(self, 'maximize_button'):
             self.maximize_button.configure(text='□ تكبير' if compact else '□ استعادة / تكبير')
             self.refresh_button.configure(text='⟳ تحديث' if compact else '⟳ تحديث البيانات')
-            self.update_button.configure(text='تحديثات' if compact else 'بحث عن تحديثات')
+            self.update_button.configure(text='تحديثات' if compact else 'التحقق من وجود تحديثات')
             self.theme_button.configure(text=('☀ نهاري' if compact else '☀ الوضع النهاري') if core.setting('theme', 'light') == 'dark'
                                         else ('☾ ليلي' if compact else '☾ الوضع الليلي'))
         if hasattr(self, 'customize_button'):
@@ -2697,7 +2697,7 @@ class SchoolPassApp:
         win.transient(self.root)
         body = ttk.Frame(win, padding=18)
         body.pack(fill=BOTH, expand=True)
-        ttk.Label(body, text='صحة النظام', style='Title.TLabel').pack(anchor=E)
+        ttk.Label(body, text='حالة النظام والنسخ الاحتياطية', style='Title.TLabel').pack(anchor=E)
         ttk.Label(body, text='فحص محلي للقاعدة والنسخ الاحتياطية ومساحة القرص؛ لا يحتاج إلى إنترنت.',
                   style='Subtitle.TLabel', wraplength=680, justify='right').pack(anchor=E, pady=(3, 12))
         report = ttk.Frame(body, style='Surface.TFrame', padding=12)
@@ -3937,7 +3937,7 @@ class SchoolPassApp:
         if self.current_user['role'] != 'admin':
             return
         win = Toplevel(self.root)
-        win.title('سجل التدقيق')
+        win.title('سجل الأنشطة الإدارية')
         win.geometry('1050x600')
         win.transient(self.root)
         cols = ('happened_at', 'username', 'action', 'target_type', 'target_id', 'description')
