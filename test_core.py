@@ -147,9 +147,14 @@ class TestSecurityAndPermissions(Base):
         second_admin = core.create_user_as(self.admin, "admin3", "مدير ثالث", PW, "admin")
         teacher_csv = self.tmp / "teachers.csv"
         write_csv(teacher_csv, [["اللقب", "الاسم", "المادة"], ["تجريبي", "أستاذ", "رياضيات"]])
+        valid_backup = core.backup_database(self.tmp / "valid_before_stale_admin.sqlite3", self.admin)
+        backup_target = self.tmp / "stale_admin_backup.sqlite3"
         core.set_user_active_as(second_admin, self.admin, False)
 
         denied_calls = [
+            lambda: core.issue_recovery_code_as(second_admin),
+            lambda: core.backup_database(backup_target, second_admin),
+            lambda: core.restore_database(valid_backup, second_admin),
             lambda: core.import_students(str(self.csv), second_admin, deactivate_missing=True),
             lambda: core.import_teachers(str(teacher_csv), second_admin),
             lambda: core.add_teacher_as(second_admin, "أستاذ جديد", "فيزياء"),
@@ -170,6 +175,7 @@ class TestSecurityAndPermissions(Base):
         self.assertFalse(any(row["teacher_name"] == "أستاذ جديد" for row in core.get_teachers(active_only=False)))
         self.assertEqual(core.get_student("T-001")["last_name"], "تجريبي")
         self.assertNotEqual(core.setting("school_name", core.SCHOOL_NAME), "اسم غير مصرح")
+        self.assertFalse(backup_target.exists())
 
     def test_inactive_user_cannot_create_records(self):
         core.set_user_active_as(self.admin, self.sup, False)
