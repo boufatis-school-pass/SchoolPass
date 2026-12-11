@@ -468,6 +468,14 @@ def require_admin(user_id) -> sqlite3.Row:
     return row
 
 
+def _require_admin_locked(conn: sqlite3.Connection, user_id) -> sqlite3.Row:
+    """Re-check an administrator inside an active BEGIN IMMEDIATE transaction."""
+    row = conn.execute("SELECT * FROM users WHERE id=?", (_uid(user_id),)).fetchone()
+    if row is None or not row["active"] or row["role"] != "admin":
+        raise PermissionDenied("الحساب غير موجود أو موقوف أو لا يملك صلاحية المدير.")
+    return row
+
+
 def has_admin() -> bool:
     with db_connect() as conn:
         return conn.execute("SELECT 1 FROM users WHERE role='admin' AND active=1 LIMIT 1").fetchone() is not None
@@ -866,7 +874,6 @@ def prepare_students(raw_students: list[dict]) -> tuple[list[dict], int, int]:
 
 
 def import_students(path: str, user_id, deactivate_missing: bool = False) -> ImportReport:
-    admin = require_admin(user_id)
     students, skipped, dups = prepare_students(read_students_file(path))
     if not students:
         raise ValueError("لم يتم العثور على أي تلميذ قابل للاستيراد.")
@@ -875,6 +882,7 @@ def import_students(path: str, user_id, deactivate_missing: bool = False) -> Imp
     stamp = now_iso()
     with db_connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        admin = _require_admin_locked(conn, user_id)
         for s in students:
             old = conn.execute("SELECT last_name,first_name FROM students WHERE student_key=?", (s["student_key"],)).fetchone()
             conn.execute("""INSERT INTO students(student_key,last_name,first_name,gender,year,branch,section,class_name,active,imported_at)
@@ -895,10 +903,11 @@ def import_students(path: str, user_id, deactivate_missing: bool = False) -> Imp
             gone = [r[0] for r in conn.execute("SELECT student_key FROM students WHERE active=1").fetchall() if r[0] not in present]
             conn.executemany("UPDATE students SET active=0 WHERE student_key=?", [(k,) for k in gone])
             deactivated = len(gone)
+        conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+                     (now_iso(), admin["id"], "استيراد قائمة التلاميذ", "students", "",
+                      f"ملف: {Path(path).name}؛ جديد: {inserted}؛ محدّث: {updated}؛ أُوقف: {deactivated}؛ بلا رقم: {skipped}؛ مكرر: {dups}؛ تغيّر اسم: {renamed}"
+                      + ("؛ أمثلة: " + " | ".join(renamed_examples) if renamed_examples else "")))
     report = ImportReport(inserted, updated, deactivated, skipped, dups, renamed)
-    audit(admin["id"], "استيراد قائمة التلاميذ", "students", "",
-          f"ملف: {Path(path).name}؛ جديد: {inserted}؛ محدّث: {updated}؛ أُوقف: {deactivated}؛ بلا رقم: {skipped}؛ مكرر: {dups}؛ تغيّر اسم: {renamed}"
-          + ("؛ أمثلة: " + " | ".join(renamed_examples) if renamed_examples else ""))
     return report
 
 
@@ -992,7 +1001,6 @@ def get_teachers(search: str = "", active_only: bool = True) -> list[sqlite3.Row
 
 
 def import_teachers(path: str, user_id) -> dict:
-    admin = require_admin(user_id)
     teachers = read_teachers_file(path)
     if not teachers:
         raise ValueError("لم يتضمن الملف أي أستاذ صالحًا للاستيراد.")
@@ -1000,6 +1008,7 @@ def import_teachers(path: str, user_id) -> dict:
     stamp = now_iso()
     with db_connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        admin = _require_admin_locked(conn, user_id)
         for item in teachers:
             old = conn.execute("SELECT id FROM teachers WHERE teacher_name=? AND subject=? ORDER BY id LIMIT 1",
                                (item["teacher_name"], item["subject"])).fetchone()
@@ -1011,19 +1020,21 @@ def import_teachers(path: str, user_id) -> dict:
                 conn.execute("INSERT INTO teachers(teacher_name,subject,active,imported_at) VALUES(?,?,1,?)",
                              (item["teacher_name"], item["subject"], stamp))
                 inserted += 1
-    audit(admin["id"], "استيراد قائمة الأساتذة", "teachers", "",
-          f"الملف: {Path(path).name}؛ جديد: {inserted}؛ موجود/محدّث: {updated}")
+        conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+                     (now_iso(), admin["id"], "استيراد قائمة الأساتذة", "teachers", "",
+                      f"الملف: {Path(path).name}؛ جديد: {inserted}؛ موجود/محدّث: {updated}"))
     return {"inserted": inserted, "updated": updated, "total": len(teachers)}
 
 
 def add_teacher_as(actor, teacher_name: str, subject: str) -> sqlite3.Row:
-    admin = require_admin(actor)
     name, discipline = " ".join(str(teacher_name or "").split()), " ".join(str(subject or "").split())
     if not name or not discipline:
         raise ValueError("اسم الأستاذ والمادة حقول إلزامية.")
     if len(name) > 100 or len(discipline) > 80:
         raise ValueError("اسم الأستاذ يجب ألا يتجاوز 100 حرف والمادة 80 حرفًا.")
     with db_connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        admin = _require_admin_locked(conn, actor)
         existing = conn.execute("SELECT id FROM teachers WHERE teacher_name=? AND subject=? ORDER BY id LIMIT 1",
                                  (name, discipline)).fetchone()
         if existing:
@@ -1033,19 +1044,22 @@ def add_teacher_as(actor, teacher_name: str, subject: str) -> sqlite3.Row:
                          (name, discipline, now_iso()))
         row = conn.execute("SELECT * FROM teachers WHERE teacher_name=? AND subject=? ORDER BY id LIMIT 1",
                            (name, discipline)).fetchone()
-    audit(admin["id"], "إضافة أستاذ", "teacher", str(row["id"]), f"{name} — {discipline}")
+        conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+                     (now_iso(), admin["id"], "إضافة أستاذ", "teacher", str(row["id"]), f"{name} — {discipline}"))
     return row
 
 
 def set_teacher_active_as(actor, teacher_id: int, active: bool) -> None:
-    admin = require_admin(actor)
     with db_connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        admin = _require_admin_locked(conn, actor)
         row = conn.execute("SELECT * FROM teachers WHERE id=?", (int(teacher_id),)).fetchone()
         if not row:
             raise ValueError("الأستاذ غير موجود.")
         conn.execute("UPDATE teachers SET active=? WHERE id=?", (1 if active else 0, int(teacher_id)))
-    audit(admin["id"], "تغيير حالة أستاذ", "teacher", str(teacher_id),
-          f"{row['teacher_name']} — {row['subject']}؛ نشط={bool(active)}")
+        conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+                     (now_iso(), admin["id"], "تغيير حالة أستاذ", "teacher", str(teacher_id),
+                      f"{row['teacher_name']} — {row['subject']}؛ نشط={bool(active)}"))
 
 
 def write_teachers_template(path: str) -> Path:
@@ -1173,7 +1187,6 @@ def find_open_exit_for_student(student_key: str) -> sqlite3.Row | None:
 
 def update_student_as(actor, student_id: int, fields: dict) -> sqlite3.Row:
     """Admin-only controlled student edit; the permanent student key cannot be changed."""
-    admin = require_admin(actor)
     allowed = ('last_name', 'first_name', 'gender', 'year', 'branch', 'section', 'class_name')
     clean = {key: str(fields.get(key, '') or '').strip() for key in allowed}
     if not clean['last_name'] or not clean['first_name'] or not clean['class_name']:
@@ -1182,6 +1195,7 @@ def update_student_as(actor, student_id: int, fields: dict) -> sqlite3.Row:
         raise ValueError("أحد الحقول أطول من الحد المسموح (120 حرفًا).")
     with db_connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        admin = _require_admin_locked(conn, actor)
         old = conn.execute("SELECT * FROM students WHERE id=?", (int(student_id),)).fetchone()
         if not old:
             raise ValueError("التلميذ غير موجود.")
@@ -2317,12 +2331,15 @@ def create_open_exits_report_pdf(dest_path, user_id) -> Path:
 
 
 def set_school_name_as(actor, name: str) -> None:
-    admin = require_admin(actor)
-    name = name.strip()
+    name = str(name or "").strip()
     if not name:
         raise ValueError("أدخل اسم المؤسسة.")
-    set_setting("school_name", name)
-    audit(admin["id"], "تغيير اسم المؤسسة", "settings", "school_name", name)
+    with db_connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        admin = _require_admin_locked(conn, actor)
+        conn.execute("INSERT INTO settings(setting_key,setting_value) VALUES('school_name',?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value", (name,))
+        conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+                     (now_iso(), admin["id"], "تغيير اسم المؤسسة", "settings", "school_name", name))
 
 
 DEFAULT_THEME_PRIMARY = "#185A8D"
@@ -2372,13 +2389,13 @@ def get_theme_colors() -> tuple[str, str]:
 
 def set_theme_as(actor, primary: str, secondary: str) -> tuple[str, str]:
     """Admin-only theme update. Validates and audits both colors as one operation."""
-    admin = require_admin(actor)
     primary = _validate_hex_color(primary, "اللون الرئيسي")
     secondary = _validate_hex_color(secondary, "اللون الثانوي")
     if primary == secondary:
         raise ValueError("اختر لونين مختلفين حتى تبقى عناصر الواجهة واضحة.")
     with db_connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        admin = _require_admin_locked(conn, actor)
         conn.execute("INSERT INTO settings(setting_key,setting_value) VALUES('theme_primary',?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value", (primary,))
         conn.execute("INSERT INTO settings(setting_key,setting_value) VALUES('theme_secondary',?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value", (secondary,))
         conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
@@ -2387,11 +2404,14 @@ def set_theme_as(actor, primary: str, secondary: str) -> tuple[str, str]:
 
 
 def set_print_mode_as(actor, mode: str) -> None:
-    admin = require_admin(actor)
     if mode != "open":
         raise ValueError("الطباعة المباشرة أُوقفت لتفادي تجاهل مقاس A6؛ يجب معاينة ملف PDF قبل الطباعة.")
-    set_setting("print_mode", "open")
-    audit(admin["id"], "تثبيت الطباعة عبر معاينة PDF", "settings", "print_mode", "open")
+    with db_connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        admin = _require_admin_locked(conn, actor)
+        conn.execute("INSERT INTO settings(setting_key,setting_value) VALUES('print_mode','open') ON CONFLICT(setting_key) DO UPDATE SET setting_value='open'")
+        conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+                     (now_iso(), admin["id"], "تثبيت الطباعة عبر معاينة PDF", "settings", "print_mode", "open"))
 
 
 def save_preferences_as(actor, school_name: str, primary: str, secondary: str,
@@ -2399,7 +2419,6 @@ def save_preferences_as(actor, school_name: str, primary: str, secondary: str,
                         rtl_shaping_enabled: bool = True, auto_lock_enabled: bool = True,
                         auto_lock_minutes: int = 10, overdue_return_minutes: int = 30) -> None:
     """Validate and save all administrator preferences atomically, with one audit event per setting."""
-    admin = require_admin(actor)
     school_name = str(school_name or "").strip()
     if not school_name:
         raise ValueError("أدخل اسم المؤسسة.")
@@ -2464,6 +2483,7 @@ def save_preferences_as(actor, school_name: str, primary: str, secondary: str,
     }
     with db_connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        admin = _require_admin_locked(conn, actor)
         for key, value in changes.items():
             conn.execute("INSERT INTO settings(setting_key,setting_value) VALUES(?,?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value", (key, value))
             action, desc = labels[key]
