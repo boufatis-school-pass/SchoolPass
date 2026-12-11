@@ -518,20 +518,29 @@ def reset_password_as(actor, target_id: int, new_password: str) -> None:
 
 
 def set_user_active_as(actor, target_id: int, active: bool) -> None:
-    admin = require_admin(actor)
-    target = get_user(target_id)
-    if target is None:
-        raise ValueError("المستخدم غير موجود.")
-    if not active:
-        if int(target["id"]) == int(admin["id"]):
-            raise ValueError("لا يمكنك إيقاف الحساب الذي تستخدمه الآن.")
-        with db_connect() as conn:
-            others = conn.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND active=1 AND id<>?", (target["id"],)).fetchone()[0]
-        if target["role"] == "admin" and others == 0:
-            raise ValueError("لا يمكن إيقاف آخر مدير نشط.")
+    actor_id, target_id = _uid(actor), int(target_id)
     with db_connect() as conn:
-        conn.execute("UPDATE users SET active=? WHERE id=?", (1 if active else 0, target["id"]))
-    audit(admin["id"], "تغيير حالة حساب", "user", target["id"], "نشط" if active else "موقوف")
+        # Serialize the administrator check, last-admin guard and state change.
+        # This prevents two sessions from disabling the final active administrator.
+        conn.execute("BEGIN IMMEDIATE")
+        admin = conn.execute("SELECT id,role,active FROM users WHERE id=?", (actor_id,)).fetchone()
+        if admin is None or not admin["active"]:
+            raise PermissionDenied("الحساب غير موجود أو موقوف.")
+        if admin["role"] != "admin":
+            raise PermissionDenied("هذه العملية متاحة لمدير النظام فقط.")
+        target = conn.execute("SELECT id,role,active FROM users WHERE id=?", (target_id,)).fetchone()
+        if target is None:
+            raise ValueError("المستخدم غير موجود.")
+        if not active:
+            if target_id == actor_id:
+                raise ValueError("لا يمكنك إيقاف الحساب الذي تستخدمه الآن.")
+            if target["role"] == "admin":
+                others = conn.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND active=1 AND id<>?", (target_id,)).fetchone()[0]
+                if others == 0:
+                    raise ValueError("لا يمكن إيقاف آخر مدير نشط.")
+        conn.execute("UPDATE users SET active=? WHERE id=?", (1 if active else 0, target_id))
+        conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+                     (now_iso(), actor_id, "تغيير حالة حساب", "user", str(target_id), "نشط" if active else "موقوف"))
 
 
 def login_lock_delay_seconds(failed_count: int) -> int:
