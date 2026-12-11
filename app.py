@@ -233,10 +233,10 @@ def _configure_arabic_fonts(root: Tk) -> str:
             UI_FONT_FAMILY = 'TkDefaultFont'
         for name in ('TkDefaultFont', 'TkTextFont', 'TkMenuFont', 'TkHeadingFont', 'TkCaptionFont'):
             try:
-                root.tk.call('font', 'configure', name, '-family', UI_FONT_FAMILY, '-size', 11)
+                root.tk.call('font', 'configure', name, '-family', UI_FONT_FAMILY, '-size', 10)
             except Exception:
                 pass
-        root.option_add('*Font', (UI_FONT_FAMILY, 11, 'bold'))
+        root.option_add('*Font', (UI_FONT_FAMILY, 10))
     except Exception:
         UI_FONT_FAMILY = 'Segoe UI'
     return UI_FONT_FAMILY
@@ -256,8 +256,10 @@ def make_style(root: Tk, primary: str | None = None, secondary: str | None = Non
     except Exception:
         dark = False
         saved_primary, saved_secondary = '#103E34', '#F2F6F4'
-    primary_color = primary or saved_primary
-    secondary_color = secondary or saved_secondary
+    # SchoolPass 4.11 visual identity: calm emerald + neutral surfaces.
+    # Keep legacy institutional colors from recoloring the entire application chrome.
+    primary_color = primary or '#16836F'
+    secondary_color = secondary or '#F4F6F8'
     try:
         primary_color = core._validate_hex_color(primary_color, 'اللون الرئيسي')
         secondary_color = core._validate_hex_color(secondary_color, 'اللون الثانوي')
@@ -265,26 +267,26 @@ def make_style(root: Tk, primary: str | None = None, secondary: str | None = Non
         primary_color, secondary_color = '#103E34', '#F2F6F4'
     if dark:
         palette = {
-            'bg': '#17211E', 'surface': '#22312C', 'ink': '#E8F0EB', 'muted': '#B7C7BE',
-            'green': _shade(primary_color, 0.42), 'green2': primary_color, 'green_soft': '#29483D',
-            'gold': '#C9A34A', 'border': '#3D5148', 'sidebar_text': '#EAF3EF',
-            'sidebar_muted': '#B7CEC3', 'alert_bg': '#4B351F', 'alert_fg': '#FFD49B',
-            'good_bg': '#24483A', 'good_fg': '#BDE8CC', 'field': '#293B34',
-            'heading': '#2B4038', 'selected': '#315A49', 'canvas': '#22312C'
+            'bg': '#111827', 'surface': '#1B2535', 'ink': '#F3F6FA', 'muted': '#AAB6C5',
+            'green': '#0F766E', 'green2': '#36B89C', 'green_soft': '#203B43',
+            'gold': '#E5B85C', 'border': '#334155', 'sidebar_text': '#F8FAFC',
+            'sidebar_muted': '#B9C6D5', 'alert_bg': '#49351F', 'alert_fg': '#FFD49B',
+            'good_bg': '#173D35', 'good_fg': '#9CE4CA', 'field': '#202D40',
+            'heading': '#263449', 'selected': '#294B52', 'canvas': '#1B2535'
         }
     else:
         palette = {
-            'bg': secondary_color, 'surface': '#FFFFFF', 'ink': core.text_color_for(secondary_color), 'muted': '#667A73',
-            'green': primary_color, 'green2': _shade(primary_color, 0.86), 'green_soft': '#E4F0EA',
-            'gold': '#DAB65E', 'border': '#E1EAE5', 'sidebar_text': '#FFFFFF',
-            'sidebar_muted': '#C6DAD2', 'alert_bg': '#FFF4E5', 'alert_fg': '#8A4B08',
-            'good_bg': '#E5F4EC', 'good_fg': '#176342', 'field': '#FFFFFF',
-            'heading': '#E8F0EC', 'selected': '#D9EAE1', 'canvas': '#FFFFFF'
+            'bg': '#F3F5F7', 'surface': '#FFFFFF', 'ink': '#17212B', 'muted': '#64748B',
+            'green': '#116B5B', 'green2': '#16836F', 'green_soft': '#E5F3EF',
+            'gold': '#E6B85C', 'border': '#E2E8F0', 'sidebar_text': '#FFFFFF',
+            'sidebar_muted': '#C8D8D5', 'alert_bg': '#FFF5E8', 'alert_fg': '#92520A',
+            'good_bg': '#E8F5EE', 'good_fg': '#176B4B', 'field': '#FFFFFF',
+            'heading': '#F0F3F6', 'selected': '#DCEFE9', 'canvas': '#FFFFFF'
         }
     bg, surface, ink, muted = palette['bg'], palette['surface'], palette['ink'], palette['muted']
     green, green2, gold, border = palette['green'], palette['green2'], palette['gold'], palette['border']
     root.configure(background=bg)
-    style.configure('.', font=(UI_FONT_FAMILY, 11, 'bold'), foreground=ink)
+    style.configure('.', font=(UI_FONT_FAMILY, 10), foreground=ink)
     style.configure('TFrame', background=bg)
     # Modal windows use a layered palette instead of a blank white canvas.
     style.configure('DialogHeader.TFrame', background=green, padding=(0, 2))
@@ -300,7 +302,7 @@ def make_style(root: Tk, primary: str | None = None, secondary: str | None = Non
                     font=(UI_FONT_FAMILY, 10, 'bold'), anchor='e')
     style.configure('Surface.TFrame', background=surface, relief='flat')
     style.configure('Sidebar.TFrame', background=green)
-    style.configure('TLabel', background=bg, foreground=ink, font=(UI_FONT_FAMILY, 10, 'bold'), anchor='e')
+    style.configure('TLabel', background=bg, foreground=ink, font=(UI_FONT_FAMILY, 10), anchor='e')
     style.configure('Title.TLabel', background=bg, foreground=green2 if dark else green, font=(UI_FONT_FAMILY, 21, 'bold'))
     style.configure('Subtitle.TLabel', background=bg, foreground=muted, font=(UI_FONT_FAMILY, 10))
     style.configure('Badge.TLabel', background=palette['green_soft'], foreground=palette['sidebar_text'] if dark else green,
@@ -326,14 +328,14 @@ def make_style(root: Tk, primary: str | None = None, secondary: str | None = Non
     style.configure('Gold.TButton', background=gold, foreground='#27372F', borderwidth=0,
                     padding=(13, 9), font=(UI_FONT_FAMILY, 10, 'bold'))
     style.map('Gold.TButton', background=[('active', '#CDA849'), ('pressed', '#B99036')])
-    style.configure('Treeview', font=(UI_FONT_FAMILY, 11, 'bold'), rowheight=43, background=surface,
+    style.configure('Treeview', font=(UI_FONT_FAMILY, 10), rowheight=38, background=surface,
                     fieldbackground=surface, foreground=ink, borderwidth=0, relief='flat')
     style.configure('Treeview.Heading', font=(UI_FONT_FAMILY, 10, 'bold'), background=palette['heading'],
                     foreground=ink, padding=(8, 8), relief='flat')
     style.map('Treeview', background=[('selected', palette['selected'])], foreground=[('selected', ink)])
-    style.configure('TEntry', font=(UI_FONT_FAMILY, 11, 'bold'), padding=(11, 9), fieldbackground=palette['field'], foreground=ink, borderwidth=1, relief='solid', lightcolor=border, darkcolor=border)
+    style.configure('TEntry', font=(UI_FONT_FAMILY, 10), padding=(10, 8), fieldbackground=palette['field'], foreground=ink, borderwidth=1, relief='solid', lightcolor=border, darkcolor=border)
     style.map('TEntry', fieldbackground=[('focus', palette['field'])], lightcolor=[('focus', green2)], darkcolor=[('focus', green2)])
-    style.configure('TCombobox', font=(UI_FONT_FAMILY, 11, 'bold'), padding=(11, 9), fieldbackground=palette['field'], foreground=ink, borderwidth=1, relief='solid', lightcolor=border, darkcolor=border)
+    style.configure('TCombobox', font=(UI_FONT_FAMILY, 10), padding=(10, 8), fieldbackground=palette['field'], foreground=ink, borderwidth=1, relief='solid', lightcolor=border, darkcolor=border)
     style.map('TCombobox', fieldbackground=[('readonly', palette['field']), ('focus', palette['field'])], lightcolor=[('focus', green2)], darkcolor=[('focus', green2)])
     style.configure('TNotebook', background=bg, borderwidth=0)
     style.configure('TNotebook.Tab', padding=(15, 10), font=(UI_FONT_FAMILY, 9, 'bold'))
@@ -1781,7 +1783,7 @@ class SchoolPassApp:
 
         dark_sidebar = core.setting('theme', 'light') == 'dark'
         saved_sidebar_primary, _saved_sidebar_secondary = core.get_theme_colors()
-        sidebar_bg = _shade(saved_sidebar_primary, 0.42) if dark_sidebar else saved_sidebar_primary
+        sidebar_bg = '#152B35' if dark_sidebar else '#155F55'
         sidebar_scroll = ScrollableFrame(shell, inner_style='Sidebar.TFrame',
                                          canvas_background=sidebar_bg, width=250)
         sidebar_scroll.pack(side=RIGHT, fill=Y)
@@ -1998,9 +2000,9 @@ class SchoolPassApp:
                 light_bg = custom_color
                 light_border = _shade(custom_color, 0.82)
                 light_ink = core.text_color_for(custom_color)
-            tile_bg = '#263A34' if dark_mode else light_bg
-            tile_border = '#547567' if dark_mode else light_border
-            tile_ink = '#F0F5F2' if dark_mode else light_ink
+            tile_bg = '#202D40' if dark_mode else '#FFFFFF'
+            tile_border = '#3B5365' if dark_mode else '#E3E9EF'
+            tile_ink = '#F3F6FA' if dark_mode else '#263746'
             tile = Canvas(tile_grid, height=132, highlightthickness=0, bd=0,
                           background=_window_background(), cursor='hand2', takefocus=True)
             tile.grid(sticky='nsew', padx=4, pady=4)
@@ -2027,7 +2029,7 @@ class SchoolPassApp:
             tile.bind('<Configure>', resize_tile)
             def enter_tile(_event=None, canvas=tile, state=tile_state, shape_id=shape, border=tile_border):
                 state['hover'] = True
-                canvas.itemconfigure(shape_id, fill=('#304B41' if dark_mode else border))
+                canvas.itemconfigure(shape_id, fill=('#294B52' if dark_mode else '#F0F7F5'))
             def leave_tile(_event=None, canvas=tile, state=tile_state, shape_id=shape, bg=tile_bg):
                 state['hover'] = False
                 canvas.itemconfigure(shape_id, fill=bg)
