@@ -143,6 +143,34 @@ class TestSecurityAndPermissions(Base):
         self.assertIsNone(core.authenticate("lateuser", PW)[0])
         self.assertIsNone(core.authenticate("sup1", "ChangedPassword456!")[0])
 
+    def test_stale_admin_session_cannot_mutate_students_teachers_or_settings(self):
+        second_admin = core.create_user_as(self.admin, "admin3", "مدير ثالث", PW, "admin")
+        teacher_csv = self.tmp / "teachers.csv"
+        write_csv(teacher_csv, [["اللقب", "الاسم", "المادة"], ["تجريبي", "أستاذ", "رياضيات"]])
+        core.set_user_active_as(second_admin, self.admin, False)
+
+        denied_calls = [
+            lambda: core.import_students(str(self.csv), second_admin, deactivate_missing=True),
+            lambda: core.import_teachers(str(teacher_csv), second_admin),
+            lambda: core.add_teacher_as(second_admin, "أستاذ جديد", "فيزياء"),
+            lambda: core.set_teacher_active_as(second_admin, 1, False),
+            lambda: core.update_student_as(second_admin, self.s1["id"], {
+                "last_name": "تغيير", "first_name": "مرفوض", "class_name": "2 علوم"
+            }),
+            lambda: core.set_school_name_as(second_admin, "اسم غير مصرح"),
+            lambda: core.set_theme_as(second_admin, "#123456", "#F0F0F0"),
+            lambda: core.set_print_mode_as(second_admin, "open"),
+            lambda: core.save_preferences_as(second_admin, "اسم غير مصرح", "#123456", "#F0F0F0"),
+        ]
+        for index, action in enumerate(denied_calls):
+            with self.assertRaises(core.PermissionDenied, msg=f"mutation #{index}"):
+                action()
+
+        self.assertIsNone(core.get_student("تجريبي") if hasattr(core, "get_student") else None)
+        self.assertFalse(any(row["teacher_name"] == "أستاذ جديد" for row in core.get_teachers(active_only=False)))
+        self.assertEqual(core.get_student("T-001")["last_name"], "تجريبي")
+        self.assertNotEqual(core.setting("school_name", core.SCHOOL_NAME), "اسم غير مصرح")
+
     def test_inactive_user_cannot_create_records(self):
         core.set_user_active_as(self.admin, self.sup, False)
         with self.assertRaises(core.PermissionDenied):
