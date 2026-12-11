@@ -3022,7 +3022,12 @@ class SchoolPassApp:
         for col, title, width in [('student_key', 'رقم التعريف', 160), ('name', 'اسم التلميذ', 250), ('class_name', 'القسم', 300), ('gender', 'الجنس', 90), ('active', 'الحالة', 80)]:
             tree.heading(col, text=title, command=lambda c=col: sort_students(c))
             tree.column(col, width=width, anchor=E)
-        tree.pack(fill=BOTH, expand=True, padx=18, pady=(0, 6))
+        table_wrap = ttk.Frame(win)
+        table_wrap.pack(fill=BOTH, expand=True, padx=18, pady=(0, 6))
+        table_scroll = ttk.Scrollbar(table_wrap, orient='vertical', command=tree.yview)
+        tree.configure(yscrollcommand=table_scroll.set)
+        table_scroll.pack(side=RIGHT, fill=Y)
+        tree.pack(side=LEFT, fill=BOTH, expand=True)
         bottom = ttk.Frame(win)
         bottom.pack(fill=X, padx=18, pady=(0, 12))
 
@@ -3963,7 +3968,14 @@ class SchoolPassApp:
         for col, title, width in [('happened_at', 'التاريخ والوقت', 155), ('username', 'المستخدم', 120), ('action', 'العملية', 190), ('target_type', 'النوع', 90), ('target_id', 'المعرف', 90), ('description', 'التفاصيل', 370)]:
             tree.heading(col, text=title)
             tree.column(col, width=width, anchor=E)
-        tree.pack(fill=BOTH, expand=True, padx=12, pady=12)
+        table_wrap = ttk.Frame(win)
+        table_wrap.pack(fill=BOTH, expand=True, padx=12, pady=12)
+        audit_y = ttk.Scrollbar(table_wrap, orient='vertical', command=tree.yview)
+        audit_x = ttk.Scrollbar(table_wrap, orient='horizontal', command=tree.xview)
+        tree.configure(yscrollcommand=audit_y.set, xscrollcommand=audit_x.set)
+        audit_y.pack(side=RIGHT, fill=Y)
+        audit_x.pack(side='bottom', fill=X)
+        tree.pack(side=LEFT, fill=BOTH, expand=True)
         with db_connect() as conn:
             rows = conn.execute('SELECT a.*,u.username FROM audit_logs a LEFT JOIN users u ON a.user_id=u.id ORDER BY a.id DESC LIMIT 2000').fetchall()
         for r in rows:
