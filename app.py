@@ -3495,33 +3495,39 @@ class SchoolPassApp:
         ttk.Label(controls,text='الفترة البيانية:').pack(side=RIGHT,padx=5)
         combo=ttk.Combobox(controls,textvariable=period,state='readonly',values=('اليوم','الأسبوع','الشهر'),width=12,justify='right')
         combo.pack(side=RIGHT,padx=5)
-        chart=Canvas(win,height=220,background='#FFFFFF',highlightthickness=1,highlightbackground='#E1EAE5')
+        dark_charts = core.setting('theme', 'light') == 'dark'
+        chart_bg = '#1B2535' if dark_charts else '#FFFFFF'
+        chart_ink = '#E8EEF5' if dark_charts else '#243244'
+        chart_muted = '#AAB6C5' if dark_charts else '#64748B'
+        chart_grid = '#334155' if dark_charts else '#EDF1F5'
+        chart_border = '#3B4B60' if dark_charts else '#E2E8F0'
+        chart=Canvas(win,height=220,background=chart_bg,highlightthickness=1,highlightbackground=chart_border)
         chart.pack(fill=X,padx=18,pady=8)
         def draw_chart(_e=None):
             data=core.dashboard_series({'اليوم':'day','الأسبوع':'week','الشهر':'month'}.get(period.get(),'week'))
             chart.delete('all'); chart.update_idletasks(); w=max(600,chart.winfo_width()); h=max(180,chart.winfo_height())
-            l,r,t,b=45,w-16,14,h-34; chart.create_line(l,b,r,b,fill='#D9E4DE')
-            series=[('late','تأخر','#D7A33B'),('absence_return','عودة بعد غياب','#4A89B8'),
-                    ('special_entry','دخول خاص','#B85A45'),('exit_permit','خروج','#2D8062'),('exit_return','إثبات عودة','#8A78B7')]
+            l,r,t,b=45,w-16,14,h-34; chart.create_line(l,b,r,b,fill=chart_border)
+            series=[('late','تأخر','#D8A84E'),('absence_return','عودة بعد غياب','#59A9D4'),
+                    ('special_entry','دخول خاص','#D97968'),('exit_permit','خروج','#42A98A'),('exit_return','إثبات عودة','#A38CE0')]
             mx=max([1]+[n for arr in data['series'].values() for n in arr]); gw=(r-l)/max(1,len(data['labels'])); bw=max(2,min(10,gw/5))
             for tick in range(4):
-                y=b-(b-t)*tick/3; chart.create_line(l,y,r,y,fill='#EDF2EF'); chart.create_text(l-8,y,text=str(round(mx*tick/3)),anchor='e',font=(UI_FONT_FAMILY,8),fill='#667A73')
+                y=b-(b-t)*tick/3; chart.create_line(l,y,r,y,fill=chart_grid); chart.create_text(l-8,y,text=str(round(mx*tick/3)),anchor='e',font=(UI_FONT_FAMILY,8),fill=chart_muted)
             for i,lab in enumerate(data['labels']):
                 cx=l+i*gw+gw/2
                 for j,(key,_name,color) in enumerate(series):
                     n=data['series'][key][i]; bh=(b-t)*n/mx
                     if n: chart.create_rectangle(cx+(j-1.5)*bw,b-bh,cx+(j-1.5)*bw+bw-1,b,fill=color,outline='')
-                if len(data['labels'])<=10 or i%5==0 or i==len(data['labels'])-1: chart.create_text(cx,b+13,text=lab,font=(UI_FONT_FAMILY,7),fill='#667A73')
+                if len(data['labels'])<=10 or i%5==0 or i==len(data['labels'])-1: chart.create_text(cx,b+13,text=lab,font=(UI_FONT_FAMILY,7),fill=chart_muted)
             x=r-5
             for _k,label,color in reversed(series):
-                chart.create_rectangle(x-88,3,x-80,11,fill=color,outline=''); chart.create_text(x-92,7,text=rtl_display(label),anchor='e',font=(UI_FONT_FAMILY,8),fill='#52665E'); x-=110
+                chart.create_rectangle(x-88,3,x-80,11,fill=color,outline=''); chart.create_text(x-92,7,text=rtl_display(label),anchor='e',font=(UI_FONT_FAMILY,8),fill=chart_muted); x-=110
         combo.bind('<<ComboboxSelected>>',draw_chart)
         frame=ttk.Frame(win);frame.pack(fill=BOTH,expand=True,padx=18,pady=8)
         text_widget=__import__('tkinter').Text(
             frame, wrap='word', font=(UI_FONT_FAMILY,10), height=14,
-            background=('#293B34' if core.setting('theme','light') == 'dark' else '#F8FBF9'),
-            foreground=('#E8F0EB' if core.setting('theme','light') == 'dark' else '#24352E'),
-            insertbackground=('#E8F0EB' if core.setting('theme','light') == 'dark' else '#24352E'),
+            background=('#223147' if dark_charts else '#F8FAFC'),
+            foreground=('#E8EEF5' if dark_charts else '#243244'),
+            insertbackground=('#E8EEF5' if dark_charts else '#243244'),
             relief='flat', bd=0, padx=12, pady=10, spacing1=2, spacing3=4)
         text_widget.tag_configure('rtl', justify='right', lmargin1=8, lmargin2=8, rmargin=8)
         sb=ttk.Scrollbar(frame,command=text_widget.yview);text_widget.configure(yscrollcommand=sb.set)
