@@ -81,6 +81,9 @@ class Base(unittest.TestCase):
 
 
 class TestSecurityAndPermissions(Base):
+    def test_release_version_metadata_is_consistent(self):
+        self.assertEqual(core.APP_VERSION, "4.12.0")
+        self.assertEqual((Path(__file__).resolve().parent / "VERSION.txt").read_text(encoding="utf-8").strip(), "4.12.0")
     def test_password_stored_hashed_and_lockout(self):
         with core.db_connect() as c:
             row = c.execute("SELECT salt,password_hash FROM users WHERE username='sup1'").fetchone()
@@ -130,12 +133,73 @@ class TestSecurityAndPermissions(Base):
             with self.assertRaises(core.PermissionDenied, msg=f"call #{i}"):
                 fn()
 
+    def test_stale_admin_session_cannot_create_users_or_reset_passwords(self):
+        second_admin = core.create_user_as(self.admin, "admin2", "مدير ثان", PW, "admin")
+        core.set_user_active_as(second_admin, self.admin, False)
+        with self.assertRaises(core.PermissionDenied):
+            core.create_user_as(self.admin, "lateuser", "مستخدم متأخر", PW)
+        with self.assertRaises(core.PermissionDenied):
+            core.reset_password_as(self.admin, self.sup, "ChangedPassword456!")
+        self.assertIsNone(core.authenticate("lateuser", PW)[0])
+        self.assertIsNone(core.authenticate("sup1", "ChangedPassword456!")[0])
+
+    def test_stale_admin_session_cannot_mutate_students_teachers_or_settings(self):
+        second_admin = core.create_user_as(self.admin, "admin3", "مدير ثالث", PW, "admin")
+        teacher_csv = self.tmp / "teachers.csv"
+        write_csv(teacher_csv, [["اللقب", "الاسم", "المادة"], ["تجريبي", "أستاذ", "رياضيات"]])
+        valid_backup = core.backup_database(self.tmp / "valid_before_stale_admin.sqlite3", self.admin)
+        backup_target = self.tmp / "stale_admin_backup.sqlite3"
+        student_export = self.tmp / "stale_admin_students.csv"
+        daily_report = self.tmp / "stale_admin_daily.pdf"
+        permit = self.permit()
+        core.set_user_active_as(self.admin, second_admin, False)
+
+        denied_calls = [
+            lambda: core.reveal_national_id(permit["id"], second_admin),
+            lambda: core.export_students_csv(student_export, second_admin),
+            lambda: core.create_daily_report_pdf(daily_report, date.today(), second_admin),
+            lambda: core.issue_recovery_code_as(second_admin),
+            lambda: core.backup_database(backup_target, second_admin),
+            lambda: core.restore_database(valid_backup, second_admin),
+            lambda: core.import_students(str(self.csv), second_admin, deactivate_missing=True),
+            lambda: core.import_teachers(str(teacher_csv), second_admin),
+            lambda: core.add_teacher_as(second_admin, "أستاذ جديد", "فيزياء"),
+            lambda: core.set_teacher_active_as(second_admin, 1, False),
+            lambda: core.update_student_as(second_admin, self.s1["id"], {
+                "last_name": "تغيير", "first_name": "مرفوض", "class_name": "2 علوم"
+            }),
+            lambda: core.set_school_name_as(second_admin, "اسم غير مصرح"),
+            lambda: core.set_theme_as(second_admin, "#123456", "#F0F0F0"),
+            lambda: core.set_print_mode_as(second_admin, "open"),
+            lambda: core.save_preferences_as(second_admin, "اسم غير مصرح", "#123456", "#F0F0F0"),
+        ]
+        for index, action in enumerate(denied_calls):
+            with self.assertRaises(core.PermissionDenied, msg=f"mutation #{index}"):
+                action()
+
+        self.assertIsNone(core.get_student("تجريبي") if hasattr(core, "get_student") else None)
+        self.assertFalse(any(row["teacher_name"] == "أستاذ جديد" for row in core.get_teachers(active_only=False)))
+        self.assertEqual(core.get_student("T-001")["last_name"], "تجريبي")
+        self.assertNotEqual(core.setting("school_name", core.SCHOOL_NAME), "اسم غير مصرح")
+        self.assertFalse(backup_target.exists())
+        self.assertFalse(student_export.exists())
+        self.assertFalse(daily_report.exists())
+
     def test_inactive_user_cannot_create_records(self):
         core.set_user_active_as(self.admin, self.sup, False)
         with self.assertRaises(core.PermissionDenied):
             core.create_late_slip(self.s1, self.sup, "تأخر")
         u, msg = core.authenticate("sup1", PW)
         self.assertIsNone(u)
+
+    def test_inactive_user_cannot_cancel_or_return_with_stale_session(self):
+        permit = self.permit()
+        core.set_user_active_as(self.admin, self.sup, False)
+        with self.assertRaises(core.PermissionDenied):
+            core.cancel_record(permit["id"], self.sup, "محاولة بعد الإيقاف")
+        with self.assertRaises(core.PermissionDenied):
+            core.return_from_exit(permit["id"], self.sup)
+        self.assertEqual(core.record_by_id(permit["id"])["status"], "valid")
 
     def test_cannot_deactivate_self_or_last_admin(self):
         with self.assertRaises(ValueError):
@@ -773,6 +837,24 @@ class TestBackupRestore(Base):
         with core.db_connect() as c:
             self.assertEqual(c.execute("SELECT COUNT(*) FROM records").fetchone()[0], 1)
         u, _ = core.authenticate("director", PW); self.assertIsNotNone(u)
+
+    def test_restore_cleans_staging_file_when_source_copy_fails(self):
+        core.create_late_slip(self.s1, self.sup, "يجب أن تبقى البيانات")
+        source = self.tmp / "source.sqlite3"
+        core.backup_database(source, self.admin)
+        stage = core.DATA_DIR / "backups" / f"restore_candidate_{datetime.now().strftime('%Y%m%d_%H%M%S')}.sqlite3"
+        real_copy = core._copy_db
+        def fail_after_partial_copy(src, dst):
+            if Path(dst) == stage:
+                Path(dst).write_bytes(b"partial")
+                raise OSError("simulated interrupted copy")
+            return real_copy(src, dst)
+        with mock.patch.object(core, "_copy_db", side_effect=fail_after_partial_copy):
+            with self.assertRaises(OSError):
+                core.restore_database(source, self.admin)
+        self.assertFalse(stage.exists())
+        with core.db_connect() as c:
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM records").fetchone()[0], 1)
 
     def test_restore_rolls_back_when_final_validation_fails(self):
         core.create_late_slip(self.s1, self.sup, "حالي")

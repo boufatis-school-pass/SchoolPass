@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 APP_NAME = "SchoolPass"
-APP_VERSION = "4.11.0"
+APP_VERSION = "4.12.0"
 SCHOOL_NAME = "ثانوية المجاهد بسجراري لخضر بوفاطيس"
 MINISTRY_NAME = "الجمهورية الجزائرية الديمقراطية الشعبية — وزارة التربية الوطنية"
 QR_VALIDITY_HOURS = 2
@@ -468,6 +468,14 @@ def require_admin(user_id) -> sqlite3.Row:
     return row
 
 
+def _require_admin_locked(conn: sqlite3.Connection, user_id) -> sqlite3.Row:
+    """Re-check an administrator inside an active BEGIN IMMEDIATE transaction."""
+    row = conn.execute("SELECT * FROM users WHERE id=?", (_uid(user_id),)).fetchone()
+    if row is None or not row["active"] or row["role"] != "admin":
+        raise PermissionDenied("الحساب غير موجود أو موقوف أو لا يملك صلاحية المدير.")
+    return row
+
+
 def has_admin() -> bool:
     with db_connect() as conn:
         return conn.execute("SELECT 1 FROM users WHERE role='admin' AND active=1 LIMIT 1").fetchone() is not None
@@ -490,48 +498,95 @@ def _insert_user(username: str, display_name: str, password: str, role: str) -> 
 
 
 def bootstrap_admin(username: str, display_name: str, password: str) -> tuple[int, str]:
-    """First-run only: creates the first admin and returns (user_id, recovery_code)."""
-    if has_admin():
-        raise PermissionDenied("يوجد مدير نشط بالفعل؛ لا يمكن تنفيذ الإعداد الأول مرة أخرى.")
-    uid = _insert_user(username, display_name, password, "admin")
-    audit(uid, "إنشاء حساب المدير", "user", uid, "الإعداد الأول")
-    return uid, _issue_recovery_code()
+    """First-run only: create the first administrator atomically."""
+    username, display_name = str(username or "").strip(), str(display_name or "").strip()
+    if not username or not display_name:
+        raise ValueError("أدخل اسم الدخول والاسم الظاهر.")
+    validate_password(password, username)
+    salt, digest = password_digest(password)
+    with db_connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute("SELECT 1 FROM users WHERE role='admin' AND active=1 LIMIT 1").fetchone():
+            raise PermissionDenied("يوجد مدير نشط بالفعل؛ لا يمكن تنفيذ الإعداد الأول مرة أخرى.")
+        if conn.execute("SELECT 1 FROM users WHERE username=? COLLATE NOCASE", (username,)).fetchone():
+            raise ValueError("اسم الدخول مستخدم بالفعل.")
+        cur = conn.execute("INSERT INTO users(username,display_name,role,salt,password_hash,created_at) VALUES(?,?,?,?,?,?)",
+                           (username, display_name, "admin", salt, digest, now_iso()))
+        uid = cur.lastrowid
+        conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+                     (now_iso(), uid, "إنشاء حساب المدير", "user", str(uid), "الإعداد الأول"))
+        recovery_code = _store_recovery_code(conn)
+        return uid, recovery_code
 
 
 def create_user_as(actor, username: str, display_name: str, password: str, role: str = "supervisor") -> int:
-    admin = require_admin(actor)
-    uid = _insert_user(username, display_name, password, role)
-    audit(admin["id"], "إنشاء حساب مستخدم", "user", uid, f"{username.strip()} ({role})")
-    return uid
+    actor_id = _uid(actor)
+    username, display_name = username.strip(), display_name.strip()
+    if not username or not display_name:
+        raise ValueError("أدخل اسم الدخول والاسم الظاهر.")
+    if role not in ("admin", "supervisor"):
+        raise ValueError("دور غير صالح.")
+    validate_password(password, username)
+    salt, digest = password_digest(password)
+    with db_connect() as conn:
+        # Re-check authority under the same write lock as insertion.
+        conn.execute("BEGIN IMMEDIATE")
+        admin = conn.execute("SELECT id,role,active FROM users WHERE id=?", (actor_id,)).fetchone()
+        if admin is None or not admin["active"] or admin["role"] != "admin":
+            raise PermissionDenied("الحساب غير موجود أو موقوف أو لا يملك صلاحية المدير.")
+        if conn.execute("SELECT 1 FROM users WHERE username=? COLLATE NOCASE", (username,)).fetchone():
+            raise ValueError("اسم الدخول مستخدم بالفعل.")
+        cur = conn.execute("INSERT INTO users(username,display_name,role,salt,password_hash,created_at) VALUES(?,?,?,?,?,?)",
+                           (username, display_name, role, salt, digest, now_iso()))
+        uid = cur.lastrowid
+        conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+                     (now_iso(), actor_id, "إنشاء حساب مستخدم", "user", str(uid), f"{username} ({role})"))
+        return uid
 
 
 def reset_password_as(actor, target_id: int, new_password: str) -> None:
-    admin = require_admin(actor)
-    target = get_user(target_id)
-    if target is None:
-        raise ValueError("المستخدم غير موجود.")
-    validate_password(new_password, target["username"])
-    salt, digest = password_digest(new_password)
+    actor_id, target_id = _uid(actor), int(target_id)
     with db_connect() as conn:
-        conn.execute("UPDATE users SET salt=?,password_hash=?,failed_count=0,lock_until=0 WHERE id=?", (salt, digest, target["id"]))
-    audit(admin["id"], "إعادة تعيين كلمة مرور", "user", target["id"], target["username"])
+        # Serialize authority validation, target lookup and password update.
+        conn.execute("BEGIN IMMEDIATE")
+        admin = conn.execute("SELECT id,role,active FROM users WHERE id=?", (actor_id,)).fetchone()
+        if admin is None or not admin["active"] or admin["role"] != "admin":
+            raise PermissionDenied("الحساب غير موجود أو موقوف أو لا يملك صلاحية المدير.")
+        target = conn.execute("SELECT id,username FROM users WHERE id=?", (target_id,)).fetchone()
+        if target is None:
+            raise ValueError("المستخدم غير موجود.")
+        validate_password(new_password, target["username"])
+        salt, digest = password_digest(new_password)
+        conn.execute("UPDATE users SET salt=?,password_hash=?,failed_count=0,lock_until=0 WHERE id=?",
+                     (salt, digest, target_id))
+        conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+                     (now_iso(), actor_id, "إعادة تعيين كلمة مرور", "user", str(target_id), target["username"]))
 
 
 def set_user_active_as(actor, target_id: int, active: bool) -> None:
-    admin = require_admin(actor)
-    target = get_user(target_id)
-    if target is None:
-        raise ValueError("المستخدم غير موجود.")
-    if not active:
-        if int(target["id"]) == int(admin["id"]):
-            raise ValueError("لا يمكنك إيقاف الحساب الذي تستخدمه الآن.")
-        with db_connect() as conn:
-            others = conn.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND active=1 AND id<>?", (target["id"],)).fetchone()[0]
-        if target["role"] == "admin" and others == 0:
-            raise ValueError("لا يمكن إيقاف آخر مدير نشط.")
+    actor_id, target_id = _uid(actor), int(target_id)
     with db_connect() as conn:
-        conn.execute("UPDATE users SET active=? WHERE id=?", (1 if active else 0, target["id"]))
-    audit(admin["id"], "تغيير حالة حساب", "user", target["id"], "نشط" if active else "موقوف")
+        # Serialize the administrator check, last-admin guard and state change.
+        # This prevents two sessions from disabling the final active administrator.
+        conn.execute("BEGIN IMMEDIATE")
+        admin = conn.execute("SELECT id,role,active FROM users WHERE id=?", (actor_id,)).fetchone()
+        if admin is None or not admin["active"]:
+            raise PermissionDenied("الحساب غير موجود أو موقوف.")
+        if admin["role"] != "admin":
+            raise PermissionDenied("هذه العملية متاحة لمدير النظام فقط.")
+        target = conn.execute("SELECT id,role,active FROM users WHERE id=?", (target_id,)).fetchone()
+        if target is None:
+            raise ValueError("المستخدم غير موجود.")
+        if not active:
+            if target_id == actor_id:
+                raise ValueError("لا يمكنك إيقاف الحساب الذي تستخدمه الآن.")
+            if target["role"] == "admin":
+                others = conn.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND active=1 AND id<>?", (target_id,)).fetchone()[0]
+                if others == 0:
+                    raise ValueError("لا يمكن إيقاف آخر مدير نشط.")
+        conn.execute("UPDATE users SET active=? WHERE id=?", (1 if active else 0, target_id))
+        conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+                     (now_iso(), actor_id, "تغيير حالة حساب", "user", str(target_id), "نشط" if active else "موقوف"))
 
 
 def login_lock_delay_seconds(failed_count: int) -> int:
@@ -578,44 +633,75 @@ def _normalize_code(code: str) -> str:
     return re.sub(r"[^0-9A-Z]", "", normalize_digits(code).upper())
 
 
-def _issue_recovery_code() -> str:
+def _store_recovery_code(conn: sqlite3.Connection) -> str:
+    """Generate and persist a recovery code inside the caller's transaction."""
     code = "-".join(secrets.token_hex(2).upper() for _ in range(6))
     salt, digest = password_digest(_normalize_code(code))
-    set_setting("recovery_salt", salt)
-    set_setting("recovery_hash", digest)
-    set_setting("recovery_fail", "0")
-    set_setting("recovery_lock_until", "0")
+    for key, value in (("recovery_salt", salt), ("recovery_hash", digest),
+                       ("recovery_fail", "0"), ("recovery_lock_until", "0")):
+        conn.execute("INSERT INTO settings(setting_key,setting_value) VALUES(?,?) "
+                     "ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value", (key, value))
     return code
+
+
+def _issue_recovery_code() -> str:
+    with db_connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        return _store_recovery_code(conn)
 
 
 def issue_recovery_code_as(actor) -> str:
-    admin = require_admin(actor)
-    code = _issue_recovery_code()
-    audit(admin["id"], "إنشاء رمز استرداد جديد", "settings", "recovery", "")
-    return code
+    with db_connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        admin = _require_admin_locked(conn, actor)
+        code = _store_recovery_code(conn)
+        conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+                     (now_iso(), admin["id"], "إنشاء رمز استرداد جديد", "settings", "recovery", ""))
+        return code
 
 
 def recover_admin_password(username: str, code: str, new_password: str) -> str:
-    """Reset an admin password with the recovery code; returns a NEW recovery code."""
-    if float(setting("recovery_lock_until", "0") or 0) > time.time():
+    """Reset an admin password with a recovery code using one serialized transaction."""
+    failed = False
+    locked = False
+    new_code = ""
+    with db_connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        lock_until = float((conn.execute("SELECT setting_value FROM settings WHERE setting_key='recovery_lock_until'").fetchone() or [0])[0] or 0)
+        if lock_until > time.time():
+            failed = True
+            locked = True
+        else:
+            user = conn.execute("SELECT * FROM users WHERE username=? COLLATE NOCASE AND role='admin'",
+                                (username.strip(),)).fetchone()
+            salt_row = conn.execute("SELECT setting_value FROM settings WHERE setting_key='recovery_salt'").fetchone()
+            hash_row = conn.execute("SELECT setting_value FROM settings WHERE setting_key='recovery_hash'").fetchone()
+            salt, digest = (salt_row[0] if salt_row else ""), (hash_row[0] if hash_row else "")
+            if not user or not salt or not digest or not verify_password(_normalize_code(code), salt, digest):
+                fail_row = conn.execute("SELECT setting_value FROM settings WHERE setting_key='recovery_fail'").fetchone()
+                fails = int((fail_row[0] if fail_row else "0") or 0) + 1
+                if fails >= 5:
+                    lock_until = time.time() + 900
+                    fails = 0
+                for key, value in (("recovery_fail", str(fails)), ("recovery_lock_until", str(lock_until))):
+                    conn.execute("INSERT INTO settings(setting_key,setting_value) VALUES(?,?) "
+                                 "ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value", (key, value))
+                conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+                             (now_iso(), None, "فشل استرداد حساب المدير", "user", username.strip()[:40], ""))
+                failed = True
+            else:
+                validate_password(new_password, user["username"])
+                salt_new, digest_new = password_digest(new_password)
+                conn.execute("UPDATE users SET salt=?,password_hash=?,failed_count=0,lock_until=0,active=1 WHERE id=?",
+                             (salt_new, digest_new, user["id"]))
+                new_code = _store_recovery_code(conn)
+                conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+                             (now_iso(), user["id"], "استرداد كلمة مرور المدير برمز الاسترداد", "user", str(user["id"]), user["username"]))
+    if locked:
         raise PermissionDenied("محاولات الاسترداد الخاطئة كثيرة. انتظر 15 دقيقة ثم أعد المحاولة.")
-    with db_connect() as conn:
-        user = conn.execute("SELECT * FROM users WHERE username=? COLLATE NOCASE AND role='admin'", (username.strip(),)).fetchone()
-    salt, digest = setting("recovery_salt"), setting("recovery_hash")
-    if not user or not salt or not verify_password(_normalize_code(code), salt, digest):
-        fails = int(setting("recovery_fail", "0") or 0) + 1
-        set_setting("recovery_fail", str(fails))
-        if fails >= 5:
-            set_setting("recovery_lock_until", str(time.time() + 900))
-            set_setting("recovery_fail", "0")
-        audit(None, "فشل استرداد حساب المدير", "user", username.strip()[:40], "")
+    if failed:
         raise PermissionDenied("اسم المدير أو رمز الاسترداد غير صحيح.")
-    validate_password(new_password, user["username"])
-    s, d = password_digest(new_password)
-    with db_connect() as conn:
-        conn.execute("UPDATE users SET salt=?,password_hash=?,failed_count=0,lock_until=0,active=1 WHERE id=?", (s, d, user["id"]))
-    audit(user["id"], "استرداد كلمة مرور المدير برمز الاسترداد", "user", user["id"], user["username"])
-    return _issue_recovery_code()
+    return new_code
 
 
 # ----------------------------------------------------------------------------- student import
@@ -832,7 +918,6 @@ def prepare_students(raw_students: list[dict]) -> tuple[list[dict], int, int]:
 
 
 def import_students(path: str, user_id, deactivate_missing: bool = False) -> ImportReport:
-    admin = require_admin(user_id)
     students, skipped, dups = prepare_students(read_students_file(path))
     if not students:
         raise ValueError("لم يتم العثور على أي تلميذ قابل للاستيراد.")
@@ -841,6 +926,7 @@ def import_students(path: str, user_id, deactivate_missing: bool = False) -> Imp
     stamp = now_iso()
     with db_connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        admin = _require_admin_locked(conn, user_id)
         for s in students:
             old = conn.execute("SELECT last_name,first_name FROM students WHERE student_key=?", (s["student_key"],)).fetchone()
             conn.execute("""INSERT INTO students(student_key,last_name,first_name,gender,year,branch,section,class_name,active,imported_at)
@@ -861,10 +947,11 @@ def import_students(path: str, user_id, deactivate_missing: bool = False) -> Imp
             gone = [r[0] for r in conn.execute("SELECT student_key FROM students WHERE active=1").fetchall() if r[0] not in present]
             conn.executemany("UPDATE students SET active=0 WHERE student_key=?", [(k,) for k in gone])
             deactivated = len(gone)
+        conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+                     (now_iso(), admin["id"], "استيراد قائمة التلاميذ", "students", "",
+                      f"ملف: {Path(path).name}؛ جديد: {inserted}؛ محدّث: {updated}؛ أُوقف: {deactivated}؛ بلا رقم: {skipped}؛ مكرر: {dups}؛ تغيّر اسم: {renamed}"
+                      + ("؛ أمثلة: " + " | ".join(renamed_examples) if renamed_examples else "")))
     report = ImportReport(inserted, updated, deactivated, skipped, dups, renamed)
-    audit(admin["id"], "استيراد قائمة التلاميذ", "students", "",
-          f"ملف: {Path(path).name}؛ جديد: {inserted}؛ محدّث: {updated}؛ أُوقف: {deactivated}؛ بلا رقم: {skipped}؛ مكرر: {dups}؛ تغيّر اسم: {renamed}"
-          + ("؛ أمثلة: " + " | ".join(renamed_examples) if renamed_examples else ""))
     return report
 
 
@@ -958,7 +1045,6 @@ def get_teachers(search: str = "", active_only: bool = True) -> list[sqlite3.Row
 
 
 def import_teachers(path: str, user_id) -> dict:
-    admin = require_admin(user_id)
     teachers = read_teachers_file(path)
     if not teachers:
         raise ValueError("لم يتضمن الملف أي أستاذ صالحًا للاستيراد.")
@@ -966,6 +1052,7 @@ def import_teachers(path: str, user_id) -> dict:
     stamp = now_iso()
     with db_connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        admin = _require_admin_locked(conn, user_id)
         for item in teachers:
             old = conn.execute("SELECT id FROM teachers WHERE teacher_name=? AND subject=? ORDER BY id LIMIT 1",
                                (item["teacher_name"], item["subject"])).fetchone()
@@ -977,19 +1064,21 @@ def import_teachers(path: str, user_id) -> dict:
                 conn.execute("INSERT INTO teachers(teacher_name,subject,active,imported_at) VALUES(?,?,1,?)",
                              (item["teacher_name"], item["subject"], stamp))
                 inserted += 1
-    audit(admin["id"], "استيراد قائمة الأساتذة", "teachers", "",
-          f"الملف: {Path(path).name}؛ جديد: {inserted}؛ موجود/محدّث: {updated}")
+        conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+                     (now_iso(), admin["id"], "استيراد قائمة الأساتذة", "teachers", "",
+                      f"الملف: {Path(path).name}؛ جديد: {inserted}؛ موجود/محدّث: {updated}"))
     return {"inserted": inserted, "updated": updated, "total": len(teachers)}
 
 
 def add_teacher_as(actor, teacher_name: str, subject: str) -> sqlite3.Row:
-    admin = require_admin(actor)
     name, discipline = " ".join(str(teacher_name or "").split()), " ".join(str(subject or "").split())
     if not name or not discipline:
         raise ValueError("اسم الأستاذ والمادة حقول إلزامية.")
     if len(name) > 100 or len(discipline) > 80:
         raise ValueError("اسم الأستاذ يجب ألا يتجاوز 100 حرف والمادة 80 حرفًا.")
     with db_connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        admin = _require_admin_locked(conn, actor)
         existing = conn.execute("SELECT id FROM teachers WHERE teacher_name=? AND subject=? ORDER BY id LIMIT 1",
                                  (name, discipline)).fetchone()
         if existing:
@@ -999,19 +1088,22 @@ def add_teacher_as(actor, teacher_name: str, subject: str) -> sqlite3.Row:
                          (name, discipline, now_iso()))
         row = conn.execute("SELECT * FROM teachers WHERE teacher_name=? AND subject=? ORDER BY id LIMIT 1",
                            (name, discipline)).fetchone()
-    audit(admin["id"], "إضافة أستاذ", "teacher", str(row["id"]), f"{name} — {discipline}")
+        conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+                     (now_iso(), admin["id"], "إضافة أستاذ", "teacher", str(row["id"]), f"{name} — {discipline}"))
     return row
 
 
 def set_teacher_active_as(actor, teacher_id: int, active: bool) -> None:
-    admin = require_admin(actor)
     with db_connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        admin = _require_admin_locked(conn, actor)
         row = conn.execute("SELECT * FROM teachers WHERE id=?", (int(teacher_id),)).fetchone()
         if not row:
             raise ValueError("الأستاذ غير موجود.")
         conn.execute("UPDATE teachers SET active=? WHERE id=?", (1 if active else 0, int(teacher_id)))
-    audit(admin["id"], "تغيير حالة أستاذ", "teacher", str(teacher_id),
-          f"{row['teacher_name']} — {row['subject']}؛ نشط={bool(active)}")
+        conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+                     (now_iso(), admin["id"], "تغيير حالة أستاذ", "teacher", str(teacher_id),
+                      f"{row['teacher_name']} — {row['subject']}؛ نشط={bool(active)}"))
 
 
 def write_teachers_template(path: str) -> Path:
@@ -1108,7 +1200,7 @@ def create_record(kind: str, student, user_id, reason: str = "", details: dict |
                   related_record_id: int | None = None) -> sqlite3.Row:
     if kind not in RECORD_KINDS:
         raise ValueError("نوع سجل غير معروف.")
-    user = require_user(user_id)
+    actor_id = _uid(user_id)
     if student is None:
         raise ValueError("يجب اختيار التلميذ.")
     if len((reason or "").strip()) > 200:
@@ -1117,7 +1209,10 @@ def create_record(kind: str, student, user_id, reason: str = "", details: dict |
         if len(str((details or {}).get(key, ""))) > 80:
             raise ValueError("اسم ولي الأمر أو صلته طويل جدًا (الحد الأقصى 80 حرفًا).")
     with db_connect() as conn:
-        conn.execute("BEGIN IMMEDIATE")  # serialises numbering between sessions
+        conn.execute("BEGIN IMMEDIATE")  # permission check and write are serialized together
+        user = conn.execute("SELECT id,active FROM users WHERE id=?", (actor_id,)).fetchone()
+        if user is None or not user["active"]:
+            raise PermissionDenied("الحساب غير موجود أو موقوف.")
         row = _insert_record(conn, kind, student["student_key"], student_name(student), student["class_name"],
                              user["id"], reason, details, related_record_id)
         conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
@@ -1136,7 +1231,6 @@ def find_open_exit_for_student(student_key: str) -> sqlite3.Row | None:
 
 def update_student_as(actor, student_id: int, fields: dict) -> sqlite3.Row:
     """Admin-only controlled student edit; the permanent student key cannot be changed."""
-    admin = require_admin(actor)
     allowed = ('last_name', 'first_name', 'gender', 'year', 'branch', 'section', 'class_name')
     clean = {key: str(fields.get(key, '') or '').strip() for key in allowed}
     if not clean['last_name'] or not clean['first_name'] or not clean['class_name']:
@@ -1145,6 +1239,7 @@ def update_student_as(actor, student_id: int, fields: dict) -> sqlite3.Row:
         raise ValueError("أحد الحقول أطول من الحد المسموح (120 حرفًا).")
     with db_connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        admin = _require_admin_locked(conn, actor)
         old = conn.execute("SELECT * FROM students WHERE id=?", (int(student_id),)).fetchone()
         if not old:
             raise ValueError("التلميذ غير موجود.")
@@ -1424,16 +1519,19 @@ def mask_national_id(details: dict) -> str:
 
 
 def reveal_national_id(record_id: int, user_id) -> str:
-    admin = require_admin(user_id)
-    row = record_by_id(record_id)
-    if not row or row["kind"] not in ("exit_permit", "absence_return"):
-        raise ValueError("السجل لا يحتوي على بيانات هوية ولي أمر.")
-    enc = json.loads(row["details_json"] or "{}").get("national_id_enc", "")
-    if not enc:
-        raise ValueError("لا يوجد رقم هوية محفوظ لهذا السجل.")
-    value = reveal_sensitive_text(enc)
-    audit(admin["id"], "عرض رقم الهوية الكامل", "record", record_id, row["record_no"])
-    return value
+    with db_connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        admin = _require_admin_locked(conn, user_id)
+        row = conn.execute("SELECT * FROM records WHERE id=?", (int(record_id),)).fetchone()
+        if not row or row["kind"] not in ("exit_permit", "absence_return"):
+            raise ValueError("السجل لا يحتوي على بيانات هوية ولي أمر.")
+        enc = json.loads(row["details_json"] or "{}").get("national_id_enc", "")
+        if not enc:
+            raise ValueError("لا يوجد رقم هوية محفوظ لهذا السجل.")
+        value = reveal_sensitive_text(enc)
+        conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+                     (now_iso(), admin["id"], "عرض رقم الهوية الكامل", "record", str(record_id), row["record_no"]))
+        return value
 
 
 def find_recent_duplicate(student_key: str, kind: str, window_seconds: int = 300) -> sqlite3.Row | None:
@@ -1445,12 +1543,15 @@ def find_recent_duplicate(student_key: str, kind: str, window_seconds: int = 300
 
 
 def cancel_record(record_id: int, user_id, reason: str) -> sqlite3.Row:
-    user = require_user(user_id)
+    actor_id = _uid(user_id)
     reason = (reason or "").strip()
     if not reason:
         raise ValueError("لا يمكن الإلغاء دون تسجيل السبب.")
     with db_connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        user = conn.execute("SELECT id,active FROM users WHERE id=?", (actor_id,)).fetchone()
+        if user is None or not user["active"]:
+            raise PermissionDenied("الحساب غير موجود أو موقوف.")
         row = conn.execute("SELECT * FROM records WHERE id=?", (record_id,)).fetchone()
         if not row:
             raise ValueError("السجل غير موجود.")
@@ -1467,9 +1568,12 @@ def cancel_record(record_id: int, user_id, reason: str) -> sqlite3.Row:
 
 def return_from_exit(record_id: int, user_id) -> sqlite3.Row:
     """Atomically mark a valid exit permit as returned and issue the linked entry slip."""
-    user = require_user(user_id)
+    actor_id = _uid(user_id)
     with db_connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        user = conn.execute("SELECT id,active FROM users WHERE id=?", (actor_id,)).fetchone()
+        if user is None or not user["active"]:
+            raise PermissionDenied("الحساب غير موجود أو موقوف.")
         permit = conn.execute("SELECT * FROM records WHERE id=?", (record_id,)).fetchone()
         if not permit or permit["kind"] != "exit_permit":
             raise ValueError("السجل ليس رخصة خروج استثنائي.")
@@ -1615,8 +1719,9 @@ def export_records_csv(path: str, user_id) -> int:
 
 
 def export_students_csv(path: str, user_id) -> int:
-    admin = require_admin(user_id)
     with db_connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        admin = _require_admin_locked(conn, user_id)
         rows = conn.execute("SELECT student_key,last_name,first_name,gender,year,branch,section,class_name,active FROM students ORDER BY class_name,last_name").fetchall()
     with open(path, "w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
@@ -2274,12 +2379,15 @@ def create_open_exits_report_pdf(dest_path, user_id) -> Path:
 
 
 def set_school_name_as(actor, name: str) -> None:
-    admin = require_admin(actor)
-    name = name.strip()
+    name = str(name or "").strip()
     if not name:
         raise ValueError("أدخل اسم المؤسسة.")
-    set_setting("school_name", name)
-    audit(admin["id"], "تغيير اسم المؤسسة", "settings", "school_name", name)
+    with db_connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        admin = _require_admin_locked(conn, actor)
+        conn.execute("INSERT INTO settings(setting_key,setting_value) VALUES('school_name',?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value", (name,))
+        conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+                     (now_iso(), admin["id"], "تغيير اسم المؤسسة", "settings", "school_name", name))
 
 
 DEFAULT_THEME_PRIMARY = "#185A8D"
@@ -2329,13 +2437,13 @@ def get_theme_colors() -> tuple[str, str]:
 
 def set_theme_as(actor, primary: str, secondary: str) -> tuple[str, str]:
     """Admin-only theme update. Validates and audits both colors as one operation."""
-    admin = require_admin(actor)
     primary = _validate_hex_color(primary, "اللون الرئيسي")
     secondary = _validate_hex_color(secondary, "اللون الثانوي")
     if primary == secondary:
         raise ValueError("اختر لونين مختلفين حتى تبقى عناصر الواجهة واضحة.")
     with db_connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        admin = _require_admin_locked(conn, actor)
         conn.execute("INSERT INTO settings(setting_key,setting_value) VALUES('theme_primary',?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value", (primary,))
         conn.execute("INSERT INTO settings(setting_key,setting_value) VALUES('theme_secondary',?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value", (secondary,))
         conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
@@ -2344,11 +2452,14 @@ def set_theme_as(actor, primary: str, secondary: str) -> tuple[str, str]:
 
 
 def set_print_mode_as(actor, mode: str) -> None:
-    admin = require_admin(actor)
     if mode != "open":
         raise ValueError("الطباعة المباشرة أُوقفت لتفادي تجاهل مقاس A6؛ يجب معاينة ملف PDF قبل الطباعة.")
-    set_setting("print_mode", "open")
-    audit(admin["id"], "تثبيت الطباعة عبر معاينة PDF", "settings", "print_mode", "open")
+    with db_connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        admin = _require_admin_locked(conn, actor)
+        conn.execute("INSERT INTO settings(setting_key,setting_value) VALUES('print_mode','open') ON CONFLICT(setting_key) DO UPDATE SET setting_value='open'")
+        conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+                     (now_iso(), admin["id"], "تثبيت الطباعة عبر معاينة PDF", "settings", "print_mode", "open"))
 
 
 def save_preferences_as(actor, school_name: str, primary: str, secondary: str,
@@ -2356,7 +2467,6 @@ def save_preferences_as(actor, school_name: str, primary: str, secondary: str,
                         rtl_shaping_enabled: bool = True, auto_lock_enabled: bool = True,
                         auto_lock_minutes: int = 10, overdue_return_minutes: int = 30) -> None:
     """Validate and save all administrator preferences atomically, with one audit event per setting."""
-    admin = require_admin(actor)
     school_name = str(school_name or "").strip()
     if not school_name:
         raise ValueError("أدخل اسم المؤسسة.")
@@ -2421,6 +2531,7 @@ def save_preferences_as(actor, school_name: str, primary: str, secondary: str,
     }
     with db_connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        admin = _require_admin_locked(conn, actor)
         for key, value in changes.items():
             conn.execute("INSERT INTO settings(setting_key,setting_value) VALUES(?,?) ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value", (key, value))
             action, desc = labels[key]
@@ -3212,20 +3323,26 @@ def system_health_snapshot() -> dict:
 
 def backup_database(dest_path, user_id) -> Path:
     """Consistent online backup, verified (integrity + schema) before it replaces the destination."""
-    admin = require_admin(user_id)
-    dest = Path(dest_path)
+    dest = Path(dest_path).resolve()
+    if dest == DB_PATH.resolve():
+        raise ValueError("لا يمكن حفظ النسخة الاحتياطية فوق قاعدة البيانات الحالية.")
     partial = dest.with_name(dest.name + ".partial")
     try:
-        _copy_db(DB_PATH, partial)
-        validate_database(partial)
-        os.replace(partial, dest)
+        with db_connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            admin = _require_admin_locked(conn, user_id)
+            _copy_db(DB_PATH, partial)
+            validate_database(partial)
+            os.replace(partial, dest)
+            conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+                         (now_iso(), admin["id"], "إنشاء نسخة احتياطية", "backup", dest.name,
+                          f"{dest.stat().st_size} بايت؛ تم التحقق من السلامة"))
+        return dest
     finally:
         try:
             partial.unlink(missing_ok=True)
         except OSError:
             pass
-    audit(admin["id"], "إنشاء نسخة احتياطية", "backup", dest.name, f"{dest.stat().st_size} بايت؛ تم التحقق من السلامة")
-    return dest
 
 
 def automatic_backup_if_due(user_id, keep_days: int = 30) -> Path | None:
@@ -3292,7 +3409,6 @@ def automatic_backup_if_due(user_id, keep_days: int = 30) -> Path | None:
 
 def create_daily_report_pdf(dest_path, report_date: date | str, user_id) -> Path:
     """Create a readable branded A4 daily report while retaining administrator-only guardian identity data."""
-    actor = require_admin(user_id)
     if isinstance(report_date, str):
         try:
             report_date = date.fromisoformat(report_date)
@@ -3308,6 +3424,8 @@ def create_daily_report_pdf(dest_path, report_date: date | str, user_id) -> Path
     day = report_date.strftime("%Y-%m-%d")
     issue = "COALESCE(NULLIF(r.issued_at,''),r.created_at)"
     with db_connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        actor = _require_admin_locked(conn, user_id)
         rows = conn.execute(f"""SELECT r.*,u.display_name AS supervisor,
             s.last_name AS student_last_name,s.first_name AS student_first_name,
             pr.details_json AS parent_details_json
@@ -3723,7 +3841,11 @@ def create_monthly_report_pdf(dest_path, year: int, month: int, user_id) -> Path
 def restore_database(source_path, user_id) -> Path:
     """Replace the live DB with a validated backup. Keeps a safety copy; rolls back on failure.
     Returns the path of the safety copy of the previous data."""
-    admin = require_admin(user_id)
+    # Preserve permission-first behavior and reject unauthorized callers before
+    # inspecting or touching a caller-supplied backup path.
+    with db_connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        _require_admin_locked(conn, user_id)
     source = Path(source_path).resolve()
     if source == DB_PATH.resolve():
         raise ValueError("لا يمكن استعادة قاعدة البيانات الحالية فوق نفسها.")
@@ -3732,14 +3854,19 @@ def restore_database(source_path, user_id) -> Path:
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     stage = DATA_DIR / "backups" / f"restore_candidate_{stamp}.sqlite3"
     previous = DATA_DIR / "backups" / f"before_restore_{stamp}.sqlite3"
-    # Never validate legacy schemas against the newest columns before migrating them.
-    _copy_db(source, stage)
+    # Keep staging inside the protected block: even a failed/interrupted source
+    # copy must not leave a misleading restore_candidate file behind.
     replaced = False
     try:
+        # Never validate legacy schemas against the newest columns before migrating them.
+        _copy_db(source, stage)
         _migrate_staged_database(stage)
         validate_database(stage)
-        _copy_db(DB_PATH, previous)  # safety copy of current data
-        validate_database(previous)
+        with db_connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            admin = _require_admin_locked(conn, user_id)
+            _copy_db(DB_PATH, previous)  # safety copy of current data
+            validate_database(previous)
         for suffix in ("-wal", "-shm"):
             Path(str(DB_PATH) + suffix).unlink(missing_ok=True)
         os.replace(stage, DB_PATH)
