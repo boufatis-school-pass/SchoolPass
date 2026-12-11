@@ -948,7 +948,12 @@ class StudentPicker:
         for col, title, width in [('student_key', 'رقم التعريف', 170), ('name', 'اسم التلميذ', 260), ('class_name', 'القسم', 250)]:
             self.tree.heading(col, text=title)
             self.tree.column(col, width=width, anchor=E)
-        self.tree.pack(fill=BOTH, expand=True, padx=12, pady=(0, 6))
+        table = ttk.Frame(self.win)
+        table.pack(fill=BOTH, expand=True, padx=12, pady=(0, 6))
+        tree_scroll = ttk.Scrollbar(table, orient='vertical', command=self.tree.yview)
+        self.tree.configure(yscrollcommand=tree_scroll.set)
+        tree_scroll.pack(side=RIGHT, fill=Y)
+        self.tree.pack(side=LEFT, fill=BOTH, expand=True)
         self.tree.bind('<Double-1>', self.pick_selected)
         bar = ttk.Frame(self.win)
         bar.pack(fill=X, padx=12, pady=10)
@@ -2300,11 +2305,13 @@ class SchoolPassApp:
             core.set_setting('theme', selected)
             make_style(self.root)
             self._apply_home_activity_tags()
-            surface_background = '#17211E' if selected == 'dark' else core.get_theme_colors()[1]
+                palette = getattr(self.root, '_schoolpass_palette', {})
+            surface_background = palette.get('bg', '#111827' if selected == 'dark' else '#F3F5F7')
+            sidebar_background = palette.get('green', '#0F766E' if selected == 'dark' else '#116B5B')
             if hasattr(self, 'main_scroll'):
                 self.main_scroll.set_canvas_background(surface_background)
             if hasattr(self, 'sidebar_scroll'):
-                self.sidebar_scroll.set_canvas_background('#17211E' if selected == 'dark' else core.get_theme_colors()[0])
+                self.sidebar_scroll.set_canvas_background(sidebar_background)
             if hasattr(self, 'launcher_tiles'):
                 self._rebuild_dashboard_view()
             if hasattr(self, 'theme_button'):
@@ -2841,8 +2848,12 @@ class SchoolPassApp:
         win.geometry('640x600')
         win.transient(self.root)
         ttk.Label(win, text=kind_label(row['kind']), style='Title.TLabel').pack(pady=(18, 5))
-        body = ttk.Frame(win)
-        body.pack(fill=BOTH, expand=True, padx=25, pady=10)
+        body_scroll = ScrollableFrame(
+            win, inner_style='TFrame',
+            canvas_background=getattr(self.root, '_schoolpass_palette', {}).get('bg', _window_background())
+        )
+        body_scroll.pack(fill=BOTH, expand=True, padx=25, pady=10)
+        body = body_scroll.inner
         creator = get_user(row['user_id']) if row['user_id'] is not None else None
         lines = [f"الرقم المرجعي: {row['record_no']}", f"الحالة: {status_label(row['status'])}", f"اسم التلميذ: {row['student_name']}",
                  f"القسم: {row['class_name']}", f"تاريخ ووقت الإصدار: {row['issued_at'] if row['issued_at'] else row['created_at']}", f"المشرف: {creator['display_name'] if creator else '—'}",
