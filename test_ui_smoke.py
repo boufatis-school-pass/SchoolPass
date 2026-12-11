@@ -311,7 +311,7 @@ class TestGuiSmoke(unittest.TestCase):
         self.assertEqual(app.maximize_button.kw.get('text'), self.app.rtl_display('□ تكبير'))
         app._adapt_dashboard_layout(1200)
         self.assertEqual(app.maximize_button.kw.get('text'), self.app.rtl_display('□ استعادة / تكبير'))
-        self.assertEqual(app.update_button.kw.get('text'), self.app.rtl_display('بحث عن تحديثات'))
+        self.assertEqual(app.update_button.kw.get('text'), self.app.rtl_display('التحقق من وجود تحديثات'))
         self.assertTrue(hasattr(app, 'customize_button'))
         self.assertEqual(len(app.kpi_cards), 6)
         self.assertFalse(hasattr(app, 'dashboard_chart'))
