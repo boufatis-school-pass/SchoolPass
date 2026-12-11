@@ -1416,7 +1416,7 @@ def _shell_print_to(path: Path, printer: str) -> None:
 def _launcher_layout_columns(width: int) -> int:
     """Responsive column count for the large home-screen task tiles."""
     value = max(1, int(width or 1))
-    return 4 if value >= 1120 else (3 if value >= 820 else (2 if value >= 520 else 1))
+    return 4 if value >= 980 else (3 if value >= 760 else (2 if value >= 520 else 1))
 
 
 class SchoolPassApp:
@@ -2003,29 +2003,29 @@ class SchoolPassApp:
             tile_bg = '#202D40' if dark_mode else '#FFFFFF'
             tile_border = '#3B5365' if dark_mode else '#E3E9EF'
             tile_ink = '#F3F6FA' if dark_mode else '#263746'
-            tile = Canvas(tile_grid, height=132, highlightthickness=0, bd=0,
+            tile = Canvas(tile_grid, height=112, highlightthickness=0, bd=0,
                           background=_window_background(), cursor='hand2', takefocus=True)
             tile.grid(sticky='nsew', padx=4, pady=4)
-            shape = tile.create_polygon(14, 2, 260, 2, 270, 12, 270, 120, 260, 130,
-                                        14, 130, 4, 120, 4, 12, smooth=True,
+            shape = tile.create_polygon(14, 2, 260, 2, 270, 12, 270, 100, 260, 110,
+                                        14, 110, 4, 100, 4, 12, smooth=True,
                                         splinesteps=20, fill=tile_bg, outline=tile_border, width=2)
-            icon = tile.create_oval(0, 0, 42, 42, fill=tile_border, outline='')
-            icon_text = tile.create_text(21, 21, text=symbol, fill=tile_ink,
+            icon = tile.create_oval(0, 0, 38, 38, fill=tile_border, outline='')
+            icon_text = tile.create_text(19, 19, text=symbol, fill=tile_ink,
                                           font=(UI_FONT_FAMILY, 17, 'bold'))
-            title_id = tile.create_text(0, 62, text=rtl_display(title), fill=tile_ink,
+            title_id = tile.create_text(0, 59, text=rtl_display(title), fill=tile_ink,
                                         font=(UI_FONT_FAMILY, 11, 'bold'), anchor='center')
-            desc_id = tile.create_text(0, 84, text=rtl_display(description), fill=tile_ink,
+            desc_id = tile.create_text(0, 80, text=rtl_display(description), fill=tile_ink,
                                        font=(UI_FONT_FAMILY, 8), anchor='center')
             tile_state = {'hover': False}
             def resize_tile(event, canvas=tile, ids=(shape, icon, icon_text, title_id, desc_id)):
                 w = max(190, int(event.width))
-                canvas.coords(ids[0], 14, 2, w-14, 2, w-4, 12, w-4, 120, w-14, 130,
-                              14, 130, 4, 120, 4, 12)
+                canvas.coords(ids[0], 14, 2, w-14, 2, w-4, 12, w-4, 100, w-14, 110,
+                              14, 110, 4, 100, 4, 12)
                 cx = w // 2
-                canvas.coords(ids[1], cx-23, 12, cx+23, 58)
-                canvas.coords(ids[2], cx, 35)
-                canvas.coords(ids[3], cx, 78)
-                canvas.coords(ids[4], cx, 105)
+                canvas.coords(ids[1], cx-20, 8, cx+20, 48)
+                canvas.coords(ids[2], cx, 28)
+                canvas.coords(ids[3], cx, 66)
+                canvas.coords(ids[4], cx, 88)
             tile.bind('<Configure>', resize_tile)
             def enter_tile(_event=None, canvas=tile, state=tile_state, shape_id=shape, border=tile_border):
                 state['hover'] = True
