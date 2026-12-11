@@ -663,12 +663,14 @@ def issue_recovery_code_as(actor) -> str:
 def recover_admin_password(username: str, code: str, new_password: str) -> str:
     """Reset an admin password with a recovery code using one serialized transaction."""
     failed = False
+    locked = False
     new_code = ""
     with db_connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         lock_until = float((conn.execute("SELECT setting_value FROM settings WHERE setting_key='recovery_lock_until'").fetchone() or [0])[0] or 0)
         if lock_until > time.time():
             failed = True
+            locked = True
         else:
             user = conn.execute("SELECT * FROM users WHERE username=? COLLATE NOCASE AND role='admin'",
                                 (username.strip(),)).fetchone()
@@ -695,8 +697,10 @@ def recover_admin_password(username: str, code: str, new_password: str) -> str:
                 new_code = _store_recovery_code(conn)
                 conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
                              (now_iso(), user["id"], "استرداد كلمة مرور المدير برمز الاسترداد", "user", str(user["id"]), user["username"]))
+    if locked:
+        raise PermissionDenied("محاولات الاسترداد الخاطئة كثيرة. انتظر 15 دقيقة ثم أعد المحاولة.")
     if failed:
-        raise PermissionDenied("اسم المدير أو رمز الاسترداد غير صحيح، أو أن محاولات الاسترداد مقفلة مؤقتًا.")
+        raise PermissionDenied("اسم المدير أو رمز الاسترداد غير صحيح.")
     return new_code
 
 
