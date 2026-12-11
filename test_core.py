@@ -152,7 +152,7 @@ class TestSecurityAndPermissions(Base):
         student_export = self.tmp / "stale_admin_students.csv"
         daily_report = self.tmp / "stale_admin_daily.pdf"
         permit = self.permit()
-        core.set_user_active_as(second_admin, self.admin, False)
+        core.set_user_active_as(self.admin, second_admin, False)
 
         denied_calls = [
             lambda: core.reveal_national_id(permit["id"], second_admin),
