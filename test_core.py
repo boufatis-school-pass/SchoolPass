@@ -130,6 +130,16 @@ class TestSecurityAndPermissions(Base):
             with self.assertRaises(core.PermissionDenied, msg=f"call #{i}"):
                 fn()
 
+    def test_stale_admin_session_cannot_create_users_or_reset_passwords(self):
+        second_admin = core.create_user_as(self.admin, "admin2", "مدير ثان", PW, "admin")
+        core.set_user_active_as(second_admin, self.admin, False)
+        with self.assertRaises(core.PermissionDenied):
+            core.create_user_as(self.admin, "lateuser", "مستخدم متأخر", PW)
+        with self.assertRaises(core.PermissionDenied):
+            core.reset_password_as(self.admin, self.sup, "ChangedPassword456!")
+        self.assertIsNone(core.authenticate("lateuser", PW)[0])
+        self.assertIsNone(core.authenticate("sup1", "ChangedPassword456!")[0])
+
     def test_inactive_user_cannot_create_records(self):
         core.set_user_active_as(self.admin, self.sup, False)
         with self.assertRaises(core.PermissionDenied):
