@@ -2695,9 +2695,18 @@ class SchoolPassApp:
             '• البرنامج ينشئ رموز QR ويطبعها، لكنه لا يمسحها بالكاميرا حاليًا.\\n'
             '• لا تعتمد على الرمز وحده؛ تحقق من بيانات الرخصة ووقت انتهائها.'
         )
-        text_box = Text(body, wrap='word', height=22, font=(UI_FONT_FAMILY, 11))
-        text_box.pack(fill=BOTH, expand=True)
+        help_wrap = ttk.Frame(body)
+        help_wrap.pack(fill=BOTH, expand=True)
+        text_box = Text(help_wrap, wrap='word', height=22, font=(UI_FONT_FAMILY, 10),
+                        background=getattr(self.root, '_schoolpass_palette', {}).get('surface', '#FFFFFF'),
+                        foreground=getattr(self.root, '_schoolpass_palette', {}).get('ink', '#243244'),
+                        relief='flat', padx=12, pady=10)
+        help_scroll = ttk.Scrollbar(help_wrap, orient='vertical', command=text_box.yview)
+        text_box.configure(yscrollcommand=help_scroll.set)
+        help_scroll.pack(side=RIGHT, fill=Y)
+        text_box.pack(side=LEFT, fill=BOTH, expand=True)
         text_box.insert('1.0', rtl_display(content))
+        text_box.tag_configure('rtl', justify='right', lmargin1=8, lmargin2=8, rmargin=8)
         text_box.configure(state='disabled')
         ttk.Button(body, text='إغلاق', command=win.destroy).pack(anchor=E, pady=(10, 0))
 
@@ -3601,7 +3610,12 @@ class SchoolPassApp:
         for col, title, width in [('username', 'اسم الدخول', 150), ('display_name', 'الاسم الظاهر', 220), ('role', 'الدور', 100), ('active', 'الحالة', 90), ('created_at', 'تاريخ الإنشاء', 210)]:
             tree.heading(col, text=title)
             tree.column(col, width=width, anchor=E)
-        tree.pack(fill=BOTH, expand=True, padx=15, pady=8)
+        users_table = ttk.Frame(win)
+        users_table.pack(fill=BOTH, expand=True, padx=15, pady=8)
+        users_scroll = ttk.Scrollbar(users_table, orient='vertical', command=tree.yview)
+        tree.configure(yscrollcommand=users_scroll.set)
+        users_scroll.pack(side=RIGHT, fill=Y)
+        tree.pack(side=LEFT, fill=BOTH, expand=True)
         uid_me = self.current_user['id']
 
         def refresh():
@@ -3686,10 +3700,14 @@ class SchoolPassApp:
                                   ('active', 'الحالة', 100), ('imported_at', 'آخر تحديث', 180)]:
             tree.heading(col, text=title)
             tree.column(col, width=width, anchor=E)
-        tree.pack(fill=BOTH, expand=True, padx=6, pady=6)
+        teachers_scroll = ttk.Scrollbar(table_card, orient='vertical', command=tree.yview)
+        tree.configure(yscrollcommand=teachers_scroll.set)
+        teachers_scroll.pack(side=RIGHT, fill=Y)
+        tree.pack(side=LEFT, fill=BOTH, expand=True, padx=6, pady=6)
         try:
-            tree.tag_configure('active', background='#E8F4ED')
-            tree.tag_configure('inactive', background='#FCECEC')
+            dark_rows = core.setting('theme', 'light') == 'dark'
+            tree.tag_configure('active', background='#203B35' if dark_rows else '#E8F4ED')
+            tree.tag_configure('inactive', background='#442B34' if dark_rows else '#FCECEC')
         except Exception:
             pass
 
