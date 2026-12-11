@@ -620,44 +620,71 @@ def _normalize_code(code: str) -> str:
     return re.sub(r"[^0-9A-Z]", "", normalize_digits(code).upper())
 
 
-def _issue_recovery_code() -> str:
+def _store_recovery_code(conn: sqlite3.Connection) -> str:
+    """Generate and persist a recovery code inside the caller's transaction."""
     code = "-".join(secrets.token_hex(2).upper() for _ in range(6))
     salt, digest = password_digest(_normalize_code(code))
-    set_setting("recovery_salt", salt)
-    set_setting("recovery_hash", digest)
-    set_setting("recovery_fail", "0")
-    set_setting("recovery_lock_until", "0")
+    for key, value in (("recovery_salt", salt), ("recovery_hash", digest),
+                       ("recovery_fail", "0"), ("recovery_lock_until", "0")):
+        conn.execute("INSERT INTO settings(setting_key,setting_value) VALUES(?,?) "
+                     "ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value", (key, value))
     return code
+
+
+def _issue_recovery_code() -> str:
+    with db_connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        return _store_recovery_code(conn)
 
 
 def issue_recovery_code_as(actor) -> str:
-    admin = require_admin(actor)
-    code = _issue_recovery_code()
-    audit(admin["id"], "إنشاء رمز استرداد جديد", "settings", "recovery", "")
-    return code
+    with db_connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        admin = _require_admin_locked(conn, actor)
+        code = _store_recovery_code(conn)
+        conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+                     (now_iso(), admin["id"], "إنشاء رمز استرداد جديد", "settings", "recovery", ""))
+        return code
 
 
 def recover_admin_password(username: str, code: str, new_password: str) -> str:
-    """Reset an admin password with the recovery code; returns a NEW recovery code."""
-    if float(setting("recovery_lock_until", "0") or 0) > time.time():
-        raise PermissionDenied("محاولات الاسترداد الخاطئة كثيرة. انتظر 15 دقيقة ثم أعد المحاولة.")
+    """Reset an admin password with a recovery code using one serialized transaction."""
+    failed = False
+    new_code = ""
     with db_connect() as conn:
-        user = conn.execute("SELECT * FROM users WHERE username=? COLLATE NOCASE AND role='admin'", (username.strip(),)).fetchone()
-    salt, digest = setting("recovery_salt"), setting("recovery_hash")
-    if not user or not salt or not verify_password(_normalize_code(code), salt, digest):
-        fails = int(setting("recovery_fail", "0") or 0) + 1
-        set_setting("recovery_fail", str(fails))
-        if fails >= 5:
-            set_setting("recovery_lock_until", str(time.time() + 900))
-            set_setting("recovery_fail", "0")
-        audit(None, "فشل استرداد حساب المدير", "user", username.strip()[:40], "")
-        raise PermissionDenied("اسم المدير أو رمز الاسترداد غير صحيح.")
-    validate_password(new_password, user["username"])
-    s, d = password_digest(new_password)
-    with db_connect() as conn:
-        conn.execute("UPDATE users SET salt=?,password_hash=?,failed_count=0,lock_until=0,active=1 WHERE id=?", (s, d, user["id"]))
-    audit(user["id"], "استرداد كلمة مرور المدير برمز الاسترداد", "user", user["id"], user["username"])
-    return _issue_recovery_code()
+        conn.execute("BEGIN IMMEDIATE")
+        lock_until = float((conn.execute("SELECT setting_value FROM settings WHERE setting_key='recovery_lock_until'").fetchone() or [0])[0] or 0)
+        if lock_until > time.time():
+            failed = True
+        else:
+            user = conn.execute("SELECT * FROM users WHERE username=? COLLATE NOCASE AND role='admin'",
+                                (username.strip(),)).fetchone()
+            salt_row = conn.execute("SELECT setting_value FROM settings WHERE setting_key='recovery_salt'").fetchone()
+            hash_row = conn.execute("SELECT setting_value FROM settings WHERE setting_key='recovery_hash'").fetchone()
+            salt, digest = (salt_row[0] if salt_row else ""), (hash_row[0] if hash_row else "")
+            if not user or not salt or not digest or not verify_password(_normalize_code(code), salt, digest):
+                fail_row = conn.execute("SELECT setting_value FROM settings WHERE setting_key='recovery_fail'").fetchone()
+                fails = int((fail_row[0] if fail_row else "0") or 0) + 1
+                if fails >= 5:
+                    lock_until = time.time() + 900
+                    fails = 0
+                for key, value in (("recovery_fail", str(fails)), ("recovery_lock_until", str(lock_until))):
+                    conn.execute("INSERT INTO settings(setting_key,setting_value) VALUES(?,?) "
+                                 "ON CONFLICT(setting_key) DO UPDATE SET setting_value=excluded.setting_value", (key, value))
+                conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+                             (now_iso(), None, "فشل استرداد حساب المدير", "user", username.strip()[:40], ""))
+                failed = True
+            else:
+                validate_password(new_password, user["username"])
+                salt_new, digest_new = password_digest(new_password)
+                conn.execute("UPDATE users SET salt=?,password_hash=?,failed_count=0,lock_until=0,active=1 WHERE id=?",
+                             (salt_new, digest_new, user["id"]))
+                new_code = _store_recovery_code(conn)
+                conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+                             (now_iso(), user["id"], "استرداد كلمة مرور المدير برمز الاسترداد", "user", str(user["id"]), user["username"]))
+    if failed:
+        raise PermissionDenied("اسم المدير أو رمز الاسترداد غير صحيح، أو أن محاولات الاسترداد مقفلة مؤقتًا.")
+    return new_code
 
 
 # ----------------------------------------------------------------------------- student import
@@ -3275,20 +3302,26 @@ def system_health_snapshot() -> dict:
 
 def backup_database(dest_path, user_id) -> Path:
     """Consistent online backup, verified (integrity + schema) before it replaces the destination."""
-    admin = require_admin(user_id)
-    dest = Path(dest_path)
+    dest = Path(dest_path).resolve()
+    if dest == DB_PATH.resolve():
+        raise ValueError("لا يمكن حفظ النسخة الاحتياطية فوق قاعدة البيانات الحالية.")
     partial = dest.with_name(dest.name + ".partial")
     try:
-        _copy_db(DB_PATH, partial)
-        validate_database(partial)
-        os.replace(partial, dest)
+        with db_connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            admin = _require_admin_locked(conn, user_id)
+            _copy_db(DB_PATH, partial)
+            validate_database(partial)
+            os.replace(partial, dest)
+            conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+                         (now_iso(), admin["id"], "إنشاء نسخة احتياطية", "backup", dest.name,
+                          f"{dest.stat().st_size} بايت؛ تم التحقق من السلامة"))
+        return dest
     finally:
         try:
             partial.unlink(missing_ok=True)
         except OSError:
             pass
-    audit(admin["id"], "إنشاء نسخة احتياطية", "backup", dest.name, f"{dest.stat().st_size} بايت؛ تم التحقق من السلامة")
-    return dest
 
 
 def automatic_backup_if_due(user_id, keep_days: int = 30) -> Path | None:
@@ -3786,7 +3819,6 @@ def create_monthly_report_pdf(dest_path, year: int, month: int, user_id) -> Path
 def restore_database(source_path, user_id) -> Path:
     """Replace the live DB with a validated backup. Keeps a safety copy; rolls back on failure.
     Returns the path of the safety copy of the previous data."""
-    admin = require_admin(user_id)
     source = Path(source_path).resolve()
     if source == DB_PATH.resolve():
         raise ValueError("لا يمكن استعادة قاعدة البيانات الحالية فوق نفسها.")
@@ -3803,8 +3835,11 @@ def restore_database(source_path, user_id) -> Path:
         _copy_db(source, stage)
         _migrate_staged_database(stage)
         validate_database(stage)
-        _copy_db(DB_PATH, previous)  # safety copy of current data
-        validate_database(previous)
+        with db_connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            admin = _require_admin_locked(conn, user_id)
+            _copy_db(DB_PATH, previous)  # safety copy of current data
+            validate_database(previous)
         for suffix in ("-wal", "-shm"):
             Path(str(DB_PATH) + suffix).unlink(missing_ok=True)
         os.replace(stage, DB_PATH)
