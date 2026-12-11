@@ -3190,8 +3190,12 @@ class SchoolPassApp:
         heads = [('record_no','رقم الرخصة',135),('kind','نوع العملية',195),('created_at','التاريخ والوقت',155),('reason','السبب / الملاحظة',260),('status','الحالة',85),('supervisor','المشرف',130)]
         for col,title,width in heads:
             tree.heading(col,text=title); tree.column(col,width=width,anchor=E)
-        tree.tag_configure('late', background='#FFF8E8'); tree.tag_configure('absence', background='#EEF7FF')
-        tree.tag_configure('exit', background='#F0F7F2'); tree.tag_configure('special', background='#FFF1EC'); tree.tag_configure('cancelled', foreground='#A12D2D')
+        dark_profile = core.setting('theme', 'light') == 'dark'
+        tree.tag_configure('late', background='#453A25' if dark_profile else '#FFF8E8')
+        tree.tag_configure('absence', background='#253C4B' if dark_profile else '#EEF7FF')
+        tree.tag_configure('exit', background='#263F34' if dark_profile else '#F0F7F2')
+        tree.tag_configure('special', background='#4A302B' if dark_profile else '#FFF1EC')
+        tree.tag_configure('cancelled', foreground='#FF9C9C' if dark_profile else '#A12D2D')
         history_wrap = ttk.Frame(win)
         history_wrap.pack(fill=BOTH, expand=True, padx=12, pady=6)
         history_y = ttk.Scrollbar(history_wrap, orient='vertical', command=tree.yview)
