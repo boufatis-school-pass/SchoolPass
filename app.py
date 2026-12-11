@@ -184,16 +184,22 @@ def _install_toplevel_background():
             pass
 
     def screen_fit_geometry(self, *args):
-        # Keep fixed-size dialogs inside the usable desktop area, including on
-        # Windows machines where display scaling reduces the logical work area.
+        # Size every dialog for the real display. Large workflows (logs, reports,
+        # attendance forms) open maximized automatically instead of appearing
+        # clipped and forcing the user to discover the maximize button.
+        maximize_after_open = False
         if args and isinstance(args[0], str):
             match = re.match(r'^(\d+)x(\d+)(.*)$', args[0])
             if match:
                 try:
                     screen_w = int(self.winfo_screenwidth() or 1366)
                     screen_h = int(self.winfo_screenheight() or 768)
-                    width = min(int(match.group(1)), max(360, screen_w - 70))
-                    height = min(int(match.group(2)), max(300, screen_h - 90))
+                    available_w = max(360, screen_w - 70)
+                    available_h = max(300, screen_h - 90)
+                    requested_w, requested_h = int(match.group(1)), int(match.group(2))
+                    maximize_after_open = requested_w > available_w or requested_h > available_h
+                    width = min(requested_w, available_w)
+                    height = min(requested_h, available_h)
                     args = (f'{width}x{height}{match.group(3)}',) + args[1:]
                 except Exception:
                     pass
@@ -201,14 +207,19 @@ def _install_toplevel_background():
             result = original_geometry(self, *args)
             try:
                 if args and isinstance(args[0], str) and re.fullmatch(r'\d+x\d+', args[0]):
-                    def finish_geometry(window=self):
-                        try:
-                            sw = int(window.winfo_screenwidth() or 1366)
-                            sh = int(window.winfo_screenheight() or 768)
-                            window.maxsize(max(360, sw - 70), max(300, sh - 90))
-                        except Exception:
-                            pass
-                        _center_toplevel(window)
+                    def finish_geometry(window=self, maximize=maximize_after_open):
+                        opened_full = False
+                        if maximize:
+                            try:
+                                if os.name == 'nt':
+                                    window.state('zoomed')
+                                else:
+                                    window.attributes('-zoomed', True)
+                                opened_full = True
+                            except Exception:
+                                opened_full = False
+                        if not opened_full:
+                            _center_toplevel(window)
                     self.after_idle(finish_geometry)
             except Exception:
                 pass
