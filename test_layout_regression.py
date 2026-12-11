@@ -125,12 +125,10 @@ class MainScrollTests(unittest.TestCase):
         _ROOT.deiconify()
         _ROOT.update()
         win = Toplevel(_ROOT)
-        win.geometry("1800x1200")
+        win.geometry("620x420")
         for _ in range(8):
             _ROOT.update()
         try:
-            self.assertLessEqual(win.winfo_width(), screen_w - 70 + 2)
-            self.assertLessEqual(win.winfo_height(), screen_h - 90 + 2)
             owner_center_x = _ROOT.winfo_rootx() + _ROOT.winfo_width() / 2
             owner_center_y = _ROOT.winfo_rooty() + _ROOT.winfo_height() / 2
             dialog_center_x = win.winfo_rootx() + win.winfo_width() / 2
@@ -139,6 +137,19 @@ class MainScrollTests(unittest.TestCase):
             self.assertLessEqual(abs(dialog_center_y - owner_center_y), 24)
         finally:
             win.destroy()
+        # An oversized dialog must open maximized on Windows rather than being
+        # silently shrunk to a clipped fixed-size window.
+        large = Toplevel(_ROOT)
+        large.geometry("1800x1200")
+        for _ in range(8):
+            _ROOT.update()
+        try:
+            self.assertLessEqual(large.winfo_width(), screen_w + 2)
+            self.assertLessEqual(large.winfo_height(), screen_h + 2)
+            if sys.platform == "win32":
+                self.assertEqual(large.state(), "zoomed")
+        finally:
+            large.destroy()
             _ROOT.withdraw()
 
     def test_stats_period_selector_is_shaped_and_actually_switches_the_chart(self):
