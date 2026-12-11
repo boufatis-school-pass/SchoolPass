@@ -1919,7 +1919,7 @@ class SchoolPassApp:
             ('تحليل الغياب والتأخر المتكرر',self.show_student_attention),
             ('مقارنة فترتين وتقارير فصلية',self.show_period_comparison),
             ('سجل العمليات والتصفية',self.open_logs),
-            ('الإحصائيات والرسوم',self.show_stats),
+            ('الإحصاءات والرسوم',self.show_stats),
             ('التقارير الشهرية',self.monthly_report),
             ('حالات الخروج المفتوحة',self.show_open_exits),
         ])
@@ -3196,8 +3196,8 @@ class SchoolPassApp:
              self.monthly_report, 'إنشاء التقرير الشهري'),
             ('كشف حالات الخروج المفتوحة', 'قائمة مستقلة بالتلاميذ الذين لم تُسجل عودتهم بعد',
              self.create_open_exits_report, 'إنشاء كشف الخروج المفتوح'),
-            ('لوحة الإحصائيات', 'مؤشرات يومية وأسبوعية وشهرية ورسوم بيانية',
-             self.show_stats, 'عرض الإحصائيات'),
+            ('لوحة الإحصاءات', 'مؤشرات يومية وأسبوعية وشهرية ورسوم بيانية',
+             self.show_stats, 'عرض الإحصاءات'),
         ]
         if self.current_user['role'] == 'admin':
             cards.append(('التقرير اليومي التفصيلي', 'نموذج إداري A4 يتضمن تفاصيل الرخص الصادرة في اليوم',
@@ -3496,11 +3496,11 @@ class SchoolPassApp:
 
     def show_stats(self):
         win = Toplevel(self.root)
-        win.title('الإحصائيات والرسوم البيانية')
+        win.title('الإحصاءات والرسوم البيانية')
         win.geometry('1050x760')
         win.minsize(820, 600)
         win.transient(self.root)
-        ttk.Label(win, text='لوحة الإحصائيات والتقارير', style='Title.TLabel').pack(pady=(14, 5))
+        ttk.Label(win, text='لوحة الإحصاءات والتقارير', style='Title.TLabel').pack(pady=(14, 5))
         controls = ttk.Frame(win); controls.pack(fill=X,padx=18,pady=5)
         period = ComboStringVar(['اليوم','الأسبوع','الشهر'], value='الأسبوع')
         ttk.Label(controls,text='الفترة البيانية:').pack(side=RIGHT,padx=5)
@@ -3559,7 +3559,7 @@ class SchoolPassApp:
                 text_widget.insert(END,rtl_display(('\n'.join(lines) if lines else 'لا توجد بيانات.')+'\n\n'),'rtl')
             text_widget.configure(state='disabled')
         bar=ttk.Frame(win);bar.pack(fill=X,padx=18,pady=(0,12))
-        ttk.Button(bar,text='تحديث الإحصائيات',command=refresh_text).pack(side=RIGHT,padx=4)
+        ttk.Button(bar,text='تحديث الإحصاءات',command=refresh_text).pack(side=RIGHT,padx=4)
         ttk.Button(bar,text='تقرير الطرد حسب الأستاذ',command=self.open_expulsion_report).pack(side=RIGHT,padx=4)
         ttk.Button(bar,text='إنشاء التقرير الشهري PDF',command=self.monthly_report,style='Accent.TButton').pack(side=RIGHT,padx=4)
         draw_chart();refresh_text()
