@@ -116,6 +116,31 @@ class MainScrollTests(unittest.TestCase):
                 child.destroy()
 
 
+    def test_toplevel_geometry_is_screen_fit_and_centered_on_owner(self):
+        """Oversized dialogs must be clamped to the display and centered without manual dragging."""
+        from tkinter import Toplevel
+        screen_w, screen_h = _ROOT.winfo_screenwidth(), _ROOT.winfo_screenheight()
+        owner_w, owner_h = min(820, screen_w - 120), min(580, screen_h - 140)
+        _ROOT.geometry(f"{owner_w}x{owner_h}+20+20")
+        _ROOT.deiconify()
+        _ROOT.update()
+        win = Toplevel(_ROOT)
+        win.geometry("1800x1200")
+        for _ in range(8):
+            _ROOT.update()
+        try:
+            self.assertLessEqual(win.winfo_width(), screen_w - 70 + 2)
+            self.assertLessEqual(win.winfo_height(), screen_h - 90 + 2)
+            owner_center_x = _ROOT.winfo_rootx() + _ROOT.winfo_width() / 2
+            owner_center_y = _ROOT.winfo_rooty() + _ROOT.winfo_height() / 2
+            dialog_center_x = win.winfo_rootx() + win.winfo_width() / 2
+            dialog_center_y = win.winfo_rooty() + win.winfo_height() / 2
+            self.assertLessEqual(abs(dialog_center_x - owner_center_x), 24)
+            self.assertLessEqual(abs(dialog_center_y - owner_center_y), 24)
+        finally:
+            win.destroy()
+            _ROOT.withdraw()
+
     def test_stats_period_selector_is_shaped_and_actually_switches_the_chart(self):
         """The period combobox showed raw (reversed) Arabic and its selection never matched the logical
         keys, so the chart always stayed on 'week'; the legend labels were also drawn unshaped."""
