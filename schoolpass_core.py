@@ -498,12 +498,25 @@ def _insert_user(username: str, display_name: str, password: str, role: str) -> 
 
 
 def bootstrap_admin(username: str, display_name: str, password: str) -> tuple[int, str]:
-    """First-run only: creates the first admin and returns (user_id, recovery_code)."""
-    if has_admin():
-        raise PermissionDenied("يوجد مدير نشط بالفعل؛ لا يمكن تنفيذ الإعداد الأول مرة أخرى.")
-    uid = _insert_user(username, display_name, password, "admin")
-    audit(uid, "إنشاء حساب المدير", "user", uid, "الإعداد الأول")
-    return uid, _issue_recovery_code()
+    """First-run only: create the first administrator atomically."""
+    username, display_name = str(username or "").strip(), str(display_name or "").strip()
+    if not username or not display_name:
+        raise ValueError("أدخل اسم الدخول والاسم الظاهر.")
+    validate_password(password, username)
+    salt, digest = password_digest(password)
+    with db_connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute("SELECT 1 FROM users WHERE role='admin' AND active=1 LIMIT 1").fetchone():
+            raise PermissionDenied("يوجد مدير نشط بالفعل؛ لا يمكن تنفيذ الإعداد الأول مرة أخرى.")
+        if conn.execute("SELECT 1 FROM users WHERE username=? COLLATE NOCASE", (username,)).fetchone():
+            raise ValueError("اسم الدخول مستخدم بالفعل.")
+        cur = conn.execute("INSERT INTO users(username,display_name,role,salt,password_hash,created_at) VALUES(?,?,?,?,?,?)",
+                           (username, display_name, "admin", salt, digest, now_iso()))
+        uid = cur.lastrowid
+        conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+                     (now_iso(), uid, "إنشاء حساب المدير", "user", str(uid), "الإعداد الأول"))
+        recovery_code = _store_recovery_code(conn)
+        return uid, recovery_code
 
 
 def create_user_as(actor, username: str, display_name: str, password: str, role: str = "supervisor") -> int:
@@ -1502,16 +1515,19 @@ def mask_national_id(details: dict) -> str:
 
 
 def reveal_national_id(record_id: int, user_id) -> str:
-    admin = require_admin(user_id)
-    row = record_by_id(record_id)
-    if not row or row["kind"] not in ("exit_permit", "absence_return"):
-        raise ValueError("السجل لا يحتوي على بيانات هوية ولي أمر.")
-    enc = json.loads(row["details_json"] or "{}").get("national_id_enc", "")
-    if not enc:
-        raise ValueError("لا يوجد رقم هوية محفوظ لهذا السجل.")
-    value = reveal_sensitive_text(enc)
-    audit(admin["id"], "عرض رقم الهوية الكامل", "record", record_id, row["record_no"])
-    return value
+    with db_connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        admin = _require_admin_locked(conn, user_id)
+        row = conn.execute("SELECT * FROM records WHERE id=?", (int(record_id),)).fetchone()
+        if not row or row["kind"] not in ("exit_permit", "absence_return"):
+            raise ValueError("السجل لا يحتوي على بيانات هوية ولي أمر.")
+        enc = json.loads(row["details_json"] or "{}").get("national_id_enc", "")
+        if not enc:
+            raise ValueError("لا يوجد رقم هوية محفوظ لهذا السجل.")
+        value = reveal_sensitive_text(enc)
+        conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+                     (now_iso(), admin["id"], "عرض رقم الهوية الكامل", "record", str(record_id), row["record_no"]))
+        return value
 
 
 def find_recent_duplicate(student_key: str, kind: str, window_seconds: int = 300) -> sqlite3.Row | None:
@@ -1699,8 +1715,9 @@ def export_records_csv(path: str, user_id) -> int:
 
 
 def export_students_csv(path: str, user_id) -> int:
-    admin = require_admin(user_id)
     with db_connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        admin = _require_admin_locked(conn, user_id)
         rows = conn.execute("SELECT student_key,last_name,first_name,gender,year,branch,section,class_name,active FROM students ORDER BY class_name,last_name").fetchall()
     with open(path, "w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
@@ -3388,7 +3405,6 @@ def automatic_backup_if_due(user_id, keep_days: int = 30) -> Path | None:
 
 def create_daily_report_pdf(dest_path, report_date: date | str, user_id) -> Path:
     """Create a readable branded A4 daily report while retaining administrator-only guardian identity data."""
-    actor = require_admin(user_id)
     if isinstance(report_date, str):
         try:
             report_date = date.fromisoformat(report_date)
@@ -3404,6 +3420,8 @@ def create_daily_report_pdf(dest_path, report_date: date | str, user_id) -> Path
     day = report_date.strftime("%Y-%m-%d")
     issue = "COALESCE(NULLIF(r.issued_at,''),r.created_at)"
     with db_connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        actor = _require_admin_locked(conn, user_id)
         rows = conn.execute(f"""SELECT r.*,u.display_name AS supervisor,
             s.last_name AS student_last_name,s.first_name AS student_first_name,
             pr.details_json AS parent_details_json
