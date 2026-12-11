@@ -137,6 +137,15 @@ class TestSecurityAndPermissions(Base):
         u, msg = core.authenticate("sup1", PW)
         self.assertIsNone(u)
 
+    def test_inactive_user_cannot_cancel_or_return_with_stale_session(self):
+        permit = self.permit()
+        core.set_user_active_as(self.admin, self.sup, False)
+        with self.assertRaises(core.PermissionDenied):
+            core.cancel_record(permit["id"], self.sup, "محاولة بعد الإيقاف")
+        with self.assertRaises(core.PermissionDenied):
+            core.return_from_exit(permit["id"], self.sup)
+        self.assertEqual(core.record_by_id(permit["id"])["status"], "valid")
+
     def test_cannot_deactivate_self_or_last_admin(self):
         with self.assertRaises(ValueError):
             core.set_user_active_as(self.admin, self.admin, False)
