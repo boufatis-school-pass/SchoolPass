@@ -2305,7 +2305,7 @@ class SchoolPassApp:
             core.set_setting('theme', selected)
             make_style(self.root)
             self._apply_home_activity_tags()
-                palette = getattr(self.root, '_schoolpass_palette', {})
+            palette = getattr(self.root, '_schoolpass_palette', {})
             surface_background = palette.get('bg', '#111827' if selected == 'dark' else '#F3F5F7')
             sidebar_background = palette.get('green', '#0F766E' if selected == 'dark' else '#116B5B')
             if hasattr(self, 'main_scroll'):
