@@ -46,7 +46,7 @@ def _dialog_accent_color() -> str:
 
 
 def _center_toplevel(win) -> None:
-    """Center a modal window over its owner and keep it inside the visible screen."""
+    """Center the visible client area over its owner, accounting for native window frames."""
     try:
         win.update_idletasks()
         width, height = int(win.winfo_width()), int(win.winfo_height())
@@ -57,6 +57,20 @@ def _center_toplevel(win) -> None:
                 width, height = int(match.group(1)), int(match.group(2))
         screen_w = int(win.winfo_screenwidth() or 1366)
         screen_h = int(win.winfo_screenheight() or 768)
+
+        # On Windows, geometry(+x+y) positions the decorated outer window,
+        # while winfo_rootx/y report the client area's origin. Compensate for
+        # title bar and border insets so the actual dialog content is centered.
+        frame_left = frame_top = 0
+        try:
+            current_geometry = str(win.geometry() or "")
+            current_position = re.match(r"^\d+x\d+([+-]\d+)([+-]\d+)$", current_geometry)
+            if current_position:
+                frame_left = max(0, int(win.winfo_rootx()) - int(current_position.group(1)))
+                frame_top = max(0, int(win.winfo_rooty()) - int(current_position.group(2)))
+        except Exception:
+            pass
+
         parent = getattr(win, "master", None)
         if callable(parent):
             parent = None
@@ -68,21 +82,24 @@ def _center_toplevel(win) -> None:
                 # At application startup the hidden root can be only 1x1.
                 # Center against an owner only when that owner is actually visible.
                 if parent.winfo_viewable() and parent_width > 1 and parent_height > 1:
-                    x = int(parent.winfo_rootx()) + (parent_width - width) // 2
-                    y = int(parent.winfo_rooty()) + (parent_height - height) // 2
+                    x = int(parent.winfo_rootx()) + (parent_width - width) // 2 - frame_left
+                    y = int(parent.winfo_rooty()) + (parent_height - height) // 2 - frame_top
                 else:
-                    x, y = (screen_w - width) // 2, (screen_h - height) // 2
+                    x = (screen_w - width) // 2 - frame_left
+                    y = (screen_h - height) // 2 - frame_top
             else:
-                x, y = (screen_w - width) // 2, (screen_h - height) // 2
+                x = (screen_w - width) // 2 - frame_left
+                y = (screen_h - height) // 2 - frame_top
         except Exception:
-            x, y = (screen_w - width) // 2, (screen_h - height) // 2
-        x = max(8, min(x, max(8, screen_w - width - 8)))
-        y = max(8, min(y, max(8, screen_h - height - 42)))
+            x = (screen_w - width) // 2 - frame_left
+            y = (screen_h - height) // 2 - frame_top
+
+        x = max(8 - frame_left, min(x, max(8 - frame_left, screen_w - width - frame_left - 8)))
+        y = max(8 - frame_top, min(y, max(8 - frame_top, screen_h - height - frame_top - 42)))
         win.geometry(f"+{x}+{y}")
     except Exception:
         # Centering is an enhancement; never prevent a dialog from opening.
         pass
-
 
 def add_dialog_header(parent, title: str, subtitle: str = ""):
     """Add the branded, high-contrast header used by modern modal windows."""
