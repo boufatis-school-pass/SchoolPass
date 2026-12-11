@@ -37,13 +37,16 @@ _INSTANCE_LOCK = None
 # ---------------------------------------------------------------- UI helpers
 def _dialog_accent_color() -> str:
     try:
-        return core.get_theme_colors()[0]
+        primary, _secondary = core.get_theme_colors()
+        # The old default blue is replaced by the new emerald identity while
+        # administrator-selected accent colors remain respected.
+        return "#16836F" if primary.upper() == "#185A8D" else primary
     except Exception:
-        return "#185A8D"
+        return "#16836F"
 
 
 def _center_toplevel(win) -> None:
-    """Center a modal window over its owner and keep it inside the visible screen."""
+    """Center the visible client area over its owner, accounting for native window frames."""
     try:
         win.update_idletasks()
         width, height = int(win.winfo_width()), int(win.winfo_height())
@@ -54,25 +57,49 @@ def _center_toplevel(win) -> None:
                 width, height = int(match.group(1)), int(match.group(2))
         screen_w = int(win.winfo_screenwidth() or 1366)
         screen_h = int(win.winfo_screenheight() or 768)
+
+        # On Windows, geometry(+x+y) positions the decorated outer window,
+        # while winfo_rootx/y report the client area's origin. Compensate for
+        # title bar and border insets so the actual dialog content is centered.
+        frame_left = frame_top = 0
+        try:
+            current_geometry = str(win.geometry() or "")
+            current_position = re.match(r"^\d+x\d+([+-]\d+)([+-]\d+)$", current_geometry)
+            if current_position:
+                frame_left = max(0, int(win.winfo_rootx()) - int(current_position.group(1)))
+                frame_top = max(0, int(win.winfo_rooty()) - int(current_position.group(2)))
+        except Exception:
+            pass
+
         parent = getattr(win, "master", None)
         if callable(parent):
             parent = None
         try:
             if parent is not None and parent.winfo_exists():
                 parent.update_idletasks()
-                x = int(parent.winfo_rootx()) + (int(parent.winfo_width()) - width) // 2
-                y = int(parent.winfo_rooty()) + (int(parent.winfo_height()) - height) // 2
+                parent_width = int(parent.winfo_width())
+                parent_height = int(parent.winfo_height())
+                # At application startup the hidden root can be only 1x1.
+                # Center against an owner only when that owner is actually visible.
+                if parent.winfo_viewable() and parent_width > 1 and parent_height > 1:
+                    x = int(parent.winfo_rootx()) + (parent_width - width) // 2 - frame_left
+                    y = int(parent.winfo_rooty()) + (parent_height - height) // 2 - frame_top
+                else:
+                    x = (screen_w - width) // 2 - frame_left
+                    y = (screen_h - height) // 2 - frame_top
             else:
-                x, y = (screen_w - width) // 2, (screen_h - height) // 2
+                x = (screen_w - width) // 2 - frame_left
+                y = (screen_h - height) // 2 - frame_top
         except Exception:
-            x, y = (screen_w - width) // 2, (screen_h - height) // 2
-        x = max(8, min(x, max(8, screen_w - width - 8)))
-        y = max(8, min(y, max(8, screen_h - height - 42)))
+            x = (screen_w - width) // 2 - frame_left
+            y = (screen_h - height) // 2 - frame_top
+
+        x = max(8 - frame_left, min(x, max(8 - frame_left, screen_w - width - frame_left - 8)))
+        y = max(8 - frame_top, min(y, max(8 - frame_top, screen_h - height - frame_top - 42)))
         win.geometry(f"+{x}+{y}")
     except Exception:
         # Centering is an enhancement; never prevent a dialog from opening.
         pass
-
 
 def add_dialog_header(parent, title: str, subtitle: str = ""):
     """Add the branded, high-contrast header used by modern modal windows."""
@@ -90,11 +117,11 @@ def add_dialog_header(parent, title: str, subtitle: str = ""):
 def _window_background() -> str:
     try:
         if core.setting('theme', 'light') == 'dark':
-            return '#17211E'
+            return '#111827'
         _primary, secondary = core.get_theme_colors()
-        return secondary
+        return _blend_color(secondary, '#F3F5F7', 0.12)
     except Exception:
-        return '#F2F6F4'
+        return '#F3F5F7'
 
 
 def application_asset_path(name: str) -> Path:
@@ -144,6 +171,17 @@ def _shade(hex_color: str, factor: float = 0.82) -> str:
     return '#%02X%02X%02X' % tuple(max(0, min(255, int(c * factor))) for c in rgb)
 
 
+def _blend_color(color: str, neutral: str = '#F3F5F7', strength: float = 0.12) -> str:
+    """Blend a saved accent into a neutral surface without overpowering the UI."""
+    try:
+        a = [int(color.lstrip('#')[i:i + 2], 16) for i in (0, 2, 4)]
+        b = [int(neutral.lstrip('#')[i:i + 2], 16) for i in (0, 2, 4)]
+        return '#%02X%02X%02X' % tuple(round(base * (1 - strength) + tint * strength)
+                                         for tint, base in zip(a, b))
+    except (TypeError, ValueError, IndexError):
+        return neutral
+
+
 def _text_on(hex_color: str) -> str:
     return core.text_color_for(hex_color)
 
@@ -170,16 +208,22 @@ def _install_toplevel_background():
             pass
 
     def screen_fit_geometry(self, *args):
-        # Keep fixed-size dialogs inside the usable desktop area, including on
-        # Windows machines where display scaling reduces the logical work area.
+        # Size every dialog for the real display. Large workflows (logs, reports,
+        # attendance forms) open maximized automatically instead of appearing
+        # clipped and forcing the user to discover the maximize button.
+        maximize_after_open = False
         if args and isinstance(args[0], str):
             match = re.match(r'^(\d+)x(\d+)(.*)$', args[0])
             if match:
                 try:
                     screen_w = int(self.winfo_screenwidth() or 1366)
                     screen_h = int(self.winfo_screenheight() or 768)
-                    width = min(int(match.group(1)), max(360, screen_w - 70))
-                    height = min(int(match.group(2)), max(300, screen_h - 90))
+                    available_w = max(360, screen_w - 70)
+                    available_h = max(300, screen_h - 90)
+                    requested_w, requested_h = int(match.group(1)), int(match.group(2))
+                    maximize_after_open = requested_w > available_w or requested_h > available_h
+                    width = min(requested_w, available_w)
+                    height = min(requested_h, available_h)
                     args = (f'{width}x{height}{match.group(3)}',) + args[1:]
                 except Exception:
                     pass
@@ -187,7 +231,23 @@ def _install_toplevel_background():
             result = original_geometry(self, *args)
             try:
                 if args and isinstance(args[0], str) and re.fullmatch(r'\d+x\d+', args[0]):
-                    self.after_idle(lambda window=self: _center_toplevel(window))
+                    def finish_geometry(window=self, maximize=maximize_after_open):
+                        opened_full = False
+                        if maximize:
+                            try:
+                                if os.name == 'nt':
+                                    window.state('zoomed')
+                                else:
+                                    window.attributes('-zoomed', True)
+                                opened_full = True
+                            except Exception:
+                                opened_full = False
+                        if not opened_full:
+                            _center_toplevel(window)
+                    # Wait until the native window manager has mapped the
+                    # Toplevel; centering during the idle phase can be
+                    # overwritten by the first Windows placement event.
+                    self.after(80, finish_geometry)
             except Exception:
                 pass
             return result
@@ -233,10 +293,10 @@ def _configure_arabic_fonts(root: Tk) -> str:
             UI_FONT_FAMILY = 'TkDefaultFont'
         for name in ('TkDefaultFont', 'TkTextFont', 'TkMenuFont', 'TkHeadingFont', 'TkCaptionFont'):
             try:
-                root.tk.call('font', 'configure', name, '-family', UI_FONT_FAMILY, '-size', 11)
+                root.tk.call('font', 'configure', name, '-family', UI_FONT_FAMILY, '-size', 10)
             except Exception:
                 pass
-        root.option_add('*Font', (UI_FONT_FAMILY, 11, 'bold'))
+        root.option_add('*Font', (UI_FONT_FAMILY, 10))
     except Exception:
         UI_FONT_FAMILY = 'Segoe UI'
     return UI_FONT_FAMILY
@@ -256,7 +316,11 @@ def make_style(root: Tk, primary: str | None = None, secondary: str | None = Non
     except Exception:
         dark = False
         saved_primary, saved_secondary = '#103E34', '#F2F6F4'
-    primary_color = primary or saved_primary
+    # SchoolPass 4.11 visual identity: calm emerald + neutral surfaces.
+    # Keep legacy institutional colors from recoloring the entire application chrome.
+    # Preserve an administrator's custom accent. Only migrate the untouched
+    # legacy blue default to the new emerald product identity.
+    primary_color = primary or ('#16836F' if saved_primary.upper() == '#185A8D' else saved_primary)
     secondary_color = secondary or saved_secondary
     try:
         primary_color = core._validate_hex_color(primary_color, 'اللون الرئيسي')
@@ -265,26 +329,27 @@ def make_style(root: Tk, primary: str | None = None, secondary: str | None = Non
         primary_color, secondary_color = '#103E34', '#F2F6F4'
     if dark:
         palette = {
-            'bg': '#17211E', 'surface': '#22312C', 'ink': '#E8F0EB', 'muted': '#B7C7BE',
-            'green': _shade(primary_color, 0.42), 'green2': primary_color, 'green_soft': '#29483D',
-            'gold': '#C9A34A', 'border': '#3D5148', 'sidebar_text': '#EAF3EF',
-            'sidebar_muted': '#B7CEC3', 'alert_bg': '#4B351F', 'alert_fg': '#FFD49B',
-            'good_bg': '#24483A', 'good_fg': '#BDE8CC', 'field': '#293B34',
-            'heading': '#2B4038', 'selected': '#315A49', 'canvas': '#22312C'
+            'bg': '#111827', 'surface': '#1B2535', 'ink': '#F3F6FA', 'muted': '#AAB6C5',
+            'green': _shade(primary_color, 0.58), 'green2': primary_color, 'green_soft': '#203B43',
+            'gold': '#E5B85C', 'border': '#334155', 'sidebar_text': '#F8FAFC',
+            'sidebar_muted': '#B9C6D5', 'alert_bg': '#49351F', 'alert_fg': '#FFD49B',
+            'good_bg': '#173D35', 'good_fg': '#9CE4CA', 'field': '#202D40',
+            'heading': '#263449', 'selected': '#294B52', 'canvas': '#1B2535'
         }
     else:
         palette = {
-            'bg': secondary_color, 'surface': '#FFFFFF', 'ink': core.text_color_for(secondary_color), 'muted': '#667A73',
-            'green': primary_color, 'green2': _shade(primary_color, 0.86), 'green_soft': '#E4F0EA',
-            'gold': '#DAB65E', 'border': '#E1EAE5', 'sidebar_text': '#FFFFFF',
-            'sidebar_muted': '#C6DAD2', 'alert_bg': '#FFF4E5', 'alert_fg': '#8A4B08',
-            'good_bg': '#E5F4EC', 'good_fg': '#176342', 'field': '#FFFFFF',
-            'heading': '#E8F0EC', 'selected': '#D9EAE1', 'canvas': '#FFFFFF'
+            'bg': _blend_color(secondary_color, '#F3F5F7', 0.12), 'surface': '#FFFFFF', 'ink': '#17212B', 'muted': '#64748B',
+            'green': _shade(primary_color, 0.78), 'green2': primary_color, 'green_soft': '#E5F3EF',
+            'gold': '#E6B85C', 'border': '#E2E8F0', 'sidebar_text': '#FFFFFF',
+            'sidebar_muted': '#C8D8D5', 'alert_bg': '#FFF5E8', 'alert_fg': '#92520A',
+            'good_bg': '#E8F5EE', 'good_fg': '#176B4B', 'field': '#FFFFFF',
+            'heading': '#F0F3F6', 'selected': '#DCEFE9', 'canvas': '#FFFFFF'
         }
+    root._schoolpass_palette = dict(palette)
     bg, surface, ink, muted = palette['bg'], palette['surface'], palette['ink'], palette['muted']
     green, green2, gold, border = palette['green'], palette['green2'], palette['gold'], palette['border']
     root.configure(background=bg)
-    style.configure('.', font=(UI_FONT_FAMILY, 11, 'bold'), foreground=ink)
+    style.configure('.', font=(UI_FONT_FAMILY, 10), foreground=ink)
     style.configure('TFrame', background=bg)
     # Modal windows use a layered palette instead of a blank white canvas.
     style.configure('DialogHeader.TFrame', background=green, padding=(0, 2))
@@ -300,7 +365,7 @@ def make_style(root: Tk, primary: str | None = None, secondary: str | None = Non
                     font=(UI_FONT_FAMILY, 10, 'bold'), anchor='e')
     style.configure('Surface.TFrame', background=surface, relief='flat')
     style.configure('Sidebar.TFrame', background=green)
-    style.configure('TLabel', background=bg, foreground=ink, font=(UI_FONT_FAMILY, 10, 'bold'), anchor='e')
+    style.configure('TLabel', background=bg, foreground=ink, font=(UI_FONT_FAMILY, 10), anchor='e')
     style.configure('Title.TLabel', background=bg, foreground=green2 if dark else green, font=(UI_FONT_FAMILY, 21, 'bold'))
     style.configure('Subtitle.TLabel', background=bg, foreground=muted, font=(UI_FONT_FAMILY, 10))
     style.configure('Badge.TLabel', background=palette['green_soft'], foreground=palette['sidebar_text'] if dark else green,
@@ -326,14 +391,14 @@ def make_style(root: Tk, primary: str | None = None, secondary: str | None = Non
     style.configure('Gold.TButton', background=gold, foreground='#27372F', borderwidth=0,
                     padding=(13, 9), font=(UI_FONT_FAMILY, 10, 'bold'))
     style.map('Gold.TButton', background=[('active', '#CDA849'), ('pressed', '#B99036')])
-    style.configure('Treeview', font=(UI_FONT_FAMILY, 11, 'bold'), rowheight=43, background=surface,
+    style.configure('Treeview', font=(UI_FONT_FAMILY, 10), rowheight=38, background=surface,
                     fieldbackground=surface, foreground=ink, borderwidth=0, relief='flat')
     style.configure('Treeview.Heading', font=(UI_FONT_FAMILY, 10, 'bold'), background=palette['heading'],
                     foreground=ink, padding=(8, 8), relief='flat')
     style.map('Treeview', background=[('selected', palette['selected'])], foreground=[('selected', ink)])
-    style.configure('TEntry', font=(UI_FONT_FAMILY, 11, 'bold'), padding=(11, 9), fieldbackground=palette['field'], foreground=ink, borderwidth=1, relief='solid', lightcolor=border, darkcolor=border)
+    style.configure('TEntry', font=(UI_FONT_FAMILY, 10), padding=(10, 8), fieldbackground=palette['field'], foreground=ink, borderwidth=1, relief='solid', lightcolor=border, darkcolor=border)
     style.map('TEntry', fieldbackground=[('focus', palette['field'])], lightcolor=[('focus', green2)], darkcolor=[('focus', green2)])
-    style.configure('TCombobox', font=(UI_FONT_FAMILY, 11, 'bold'), padding=(11, 9), fieldbackground=palette['field'], foreground=ink, borderwidth=1, relief='solid', lightcolor=border, darkcolor=border)
+    style.configure('TCombobox', font=(UI_FONT_FAMILY, 10), padding=(10, 8), fieldbackground=palette['field'], foreground=ink, borderwidth=1, relief='solid', lightcolor=border, darkcolor=border)
     style.map('TCombobox', fieldbackground=[('readonly', palette['field']), ('focus', palette['field'])], lightcolor=[('focus', green2)], darkcolor=[('focus', green2)])
     style.configure('TNotebook', background=bg, borderwidth=0)
     style.configure('TNotebook.Tab', padding=(15, 10), font=(UI_FONT_FAMILY, 9, 'bold'))
@@ -903,7 +968,12 @@ class StudentPicker:
         for col, title, width in [('student_key', 'رقم التعريف', 170), ('name', 'اسم التلميذ', 260), ('class_name', 'القسم', 250)]:
             self.tree.heading(col, text=title)
             self.tree.column(col, width=width, anchor=E)
-        self.tree.pack(fill=BOTH, expand=True, padx=12, pady=(0, 6))
+        table = ttk.Frame(self.win)
+        table.pack(fill=BOTH, expand=True, padx=12, pady=(0, 6))
+        tree_scroll = ttk.Scrollbar(table, orient='vertical', command=self.tree.yview)
+        self.tree.configure(yscrollcommand=tree_scroll.set)
+        tree_scroll.pack(side=RIGHT, fill=Y)
+        self.tree.pack(side=LEFT, fill=BOTH, expand=True)
         self.tree.bind('<Double-1>', self.pick_selected)
         bar = ttk.Frame(self.win)
         bar.pack(fill=X, padx=12, pady=10)
@@ -1414,7 +1484,7 @@ def _shell_print_to(path: Path, printer: str) -> None:
 def _launcher_layout_columns(width: int) -> int:
     """Responsive column count for the large home-screen task tiles."""
     value = max(1, int(width or 1))
-    return 4 if value >= 1120 else (3 if value >= 820 else (2 if value >= 520 else 1))
+    return 4 if value >= 980 else (3 if value >= 760 else (2 if value >= 520 else 1))
 
 
 class SchoolPassApp:
@@ -1451,7 +1521,7 @@ class SchoolPassApp:
         self.root.bind('<F11>', lambda _e: self.toggle_fullscreen())
         self.root.bind('<Escape>', lambda _e: self.leave_fullscreen())
         role = 'مدير النظام' if user['role'] == 'admin' else 'مشرف'
-        self.base_status = f"المستخدم: {user['display_name']} ({role})  |  قاعدة البيانات محلية  |  رمز QR ثابت؛ لا توجد خدمة QR خلفية"
+        self.base_status = f"المستخدم: {user['display_name']} ({role})  |  قاعدة البيانات محلية  |  رمز QR ثابت ويعمل دون اتصال بالإنترنت"
         self.status_text.set(self.base_status)
         self.refresh_records()
         self.root.bind_all('<Key>', self.touch)
@@ -1780,8 +1850,8 @@ class SchoolPassApp:
         shell.pack(fill=BOTH, expand=True)
 
         dark_sidebar = core.setting('theme', 'light') == 'dark'
-        saved_sidebar_primary, _saved_sidebar_secondary = core.get_theme_colors()
-        sidebar_bg = _shade(saved_sidebar_primary, 0.42) if dark_sidebar else saved_sidebar_primary
+        palette = getattr(self.root, '_schoolpass_palette', {})
+        sidebar_bg = palette.get('green', '#0F766E' if dark_sidebar else '#116B5B')
         sidebar_scroll = ScrollableFrame(shell, inner_style='Sidebar.TFrame',
                                          canvas_background=sidebar_bg, width=250)
         sidebar_scroll.pack(side=RIGHT, fill=Y)
@@ -1789,7 +1859,7 @@ class SchoolPassApp:
         self.sidebar_scroll = sidebar_scroll
         sidebar = sidebar_scroll.inner
         nav_text = '#FFFFFF'
-        nav_hover = '#28624E' if dark_sidebar else '#1B5B4A'
+        nav_hover = '#205B53' if dark_sidebar else '#1A7869'
         brand = ttk.Frame(sidebar, style='Sidebar.TFrame')
         brand.pack(fill=X, padx=16, pady=(22, 16))
         ttk.Label(brand, text='SchoolPass', style='SidebarTitle.TLabel').pack(anchor=E)
@@ -1881,19 +1951,19 @@ class SchoolPassApp:
             ('تحليل الغياب والتأخر المتكرر',self.show_student_attention),
             ('مقارنة فترتين وتقارير فصلية',self.show_period_comparison),
             ('سجل العمليات والتصفية',self.open_logs),
-            ('الإحصائيات والرسوم',self.show_stats),
+            ('الإحصاءات والرسوم',self.show_stats),
             ('التقارير الشهرية',self.monthly_report),
             ('حالات الخروج المفتوحة',self.show_open_exits),
         ])
         if self.current_user['role'] == 'admin':
             add_group('admin','إدارة النظام',[
-                ('التقرير اليومي التفصيلي A4',self.daily_summary),
+                ('التقرير اليومي التفصيلي (A4)',self.daily_summary),
                 ('إدارة الأساتذة والمواد',self.manage_teachers),
                 ('المستخدمون والصلاحيات',self.manage_users),
                 ('النسخ الاحتياطي والاستعادة',self.backup_db),
                 ('إعدادات المؤسسة والطباعة',self.settings_dialog),
-                ('سجل التدقيق',self.audit_view),
-                ('صحة النظام',self.show_system_health),
+                ('سجل الأنشطة الإدارية',self.audit_view),
+                ('حالة النظام والنسخ الاحتياطية',self.show_system_health),
             ])
         ttk.Frame(sidebar, style='Sidebar.TFrame').pack(fill=BOTH, expand=True)
         ttk.Label(sidebar, text=f'الإصدار الرسمي {APP_VERSION}', style='SidebarSub.TLabel').pack(anchor=E, padx=16, pady=14)
@@ -1911,7 +1981,7 @@ class SchoolPassApp:
         right_head = ttk.Frame(header)
         right_head.pack(fill=X, expand=True)
         ttk.Label(right_head, text=setting('school_name', SCHOOL_NAME), style='Title.TLabel').pack(anchor=E)
-        ttk.Label(right_head, text='منصة إدارية لتصاريح الدخول والخروج وسجل المتابعة',
+        ttk.Label(right_head, text='منصة تسيير رخص التلاميذ ومتابعة الدخول والخروج',
                   style='Subtitle.TLabel').pack(anchor=E, pady=(3, 0))
         toolbar = ttk.Frame(header)
         toolbar.pack(fill=X, pady=(7, 0))
@@ -1921,7 +1991,7 @@ class SchoolPassApp:
         self.maximize_button.pack(side=LEFT, padx=2)
         self.refresh_button = ttk.Button(controls, text='⟳  تحديث البيانات', command=self.refresh_all)
         self.refresh_button.pack(side=LEFT, padx=2)
-        self.update_button = ttk.Button(controls, text='بحث عن تحديثات', command=self.check_for_updates)
+        self.update_button = ttk.Button(controls, text='التحقق من وجود تحديثات', command=self.check_for_updates)
         self.update_button.pack(side=LEFT, padx=2)
         self.theme_button = ttk.Button(controls, text=('☀  الوضع النهاري' if core.setting('theme', 'light') == 'dark' else '☾  الوضع الليلي'), command=self.toggle_theme)
         self.theme_button.pack(side=LEFT, padx=2)
@@ -1938,10 +2008,10 @@ class SchoolPassApp:
         ttk.Label(launcher_head, text='الوصول السريع', style='Section.TLabel').pack(side=RIGHT, padx=(0, 10))
         if self.current_user['role'] == 'admin':
             self.customize_button = ttk.Button(
-                launcher_head, text='⚙  إدارة تصميم لوحة القيادة',
+                launcher_head, text='⚙  تخصيص لوحة القيادة',
                 command=self.customize_dashboard, style='Accent.TButton')
             self.customize_button.pack(side=RIGHT, padx=8)
-        ttk.Label(launcher_head, text='يمكنك إدارة البطاقات وتغيير ترتيبها ومظهرها',
+        ttk.Label(launcher_head, text='رتّب البطاقات، وأظهر ما تحتاج إليه، وأخفِ ما لا تستخدمه',
                   style='Hint.TLabel').pack(side=LEFT)
 
         # Keep the grid-managed tiles in their own child frame. The launcher
@@ -1959,11 +2029,11 @@ class SchoolPassApp:
              lambda: self.open_record_form('exit_permit'), '#E8F7F0', '#C9EBDD', '#176342'),
             ('↩', 'عودة بعد الغياب', 'تسجيل عودة التلميذ',
              lambda: self.open_record_form('absence_return'), '#FFF4E5', '#F9E2BD', '#805018'),
-            ('⚑', 'دخول خاص', 'حالات الطرد أو الدخول الإداري',
+            ('⚑', 'دخول خاص', 'حالات الطرد أو الدخول لأسباب إدارية',
              lambda: self.open_record_form('special_entry'), '#F2EDFF', '#E0D5FF', '#573A91'),
             ('⌕', 'سجل العمليات', 'عرض السجلات والبحث والتصفية',
              self.open_logs, '#E7F8FA', '#C8EDF0', '#17616B'),
-            ('▤', 'الإحصائيات', 'مؤشرات الأداء وتحليل النتائج',
+            ('▤', 'الإحصاءات', 'مؤشرات الأداء وتحليل النتائج',
              self.show_stats, '#FFF0F1', '#F9D5DA', '#8B3341'),
         ]
         if self.current_user['role'] == 'admin':
@@ -1998,36 +2068,36 @@ class SchoolPassApp:
                 light_bg = custom_color
                 light_border = _shade(custom_color, 0.82)
                 light_ink = core.text_color_for(custom_color)
-            tile_bg = '#263A34' if dark_mode else light_bg
-            tile_border = '#547567' if dark_mode else light_border
-            tile_ink = '#F0F5F2' if dark_mode else light_ink
-            tile = Canvas(tile_grid, height=132, highlightthickness=0, bd=0,
+            tile_bg = '#202D40' if dark_mode else '#FFFFFF'
+            tile_border = '#3B5365' if dark_mode else '#E3E9EF'
+            tile_ink = '#F3F6FA' if dark_mode else '#263746'
+            tile = Canvas(tile_grid, height=112, highlightthickness=0, bd=0,
                           background=_window_background(), cursor='hand2', takefocus=True)
             tile.grid(sticky='nsew', padx=4, pady=4)
-            shape = tile.create_polygon(14, 2, 260, 2, 270, 12, 270, 120, 260, 130,
-                                        14, 130, 4, 120, 4, 12, smooth=True,
+            shape = tile.create_polygon(14, 2, 260, 2, 270, 12, 270, 100, 260, 110,
+                                        14, 110, 4, 100, 4, 12, smooth=True,
                                         splinesteps=20, fill=tile_bg, outline=tile_border, width=2)
-            icon = tile.create_oval(0, 0, 42, 42, fill=tile_border, outline='')
-            icon_text = tile.create_text(21, 21, text=symbol, fill=tile_ink,
+            icon = tile.create_oval(0, 0, 38, 38, fill=tile_border, outline='')
+            icon_text = tile.create_text(19, 19, text=symbol, fill=tile_ink,
                                           font=(UI_FONT_FAMILY, 17, 'bold'))
-            title_id = tile.create_text(0, 62, text=rtl_display(title), fill=tile_ink,
+            title_id = tile.create_text(0, 59, text=rtl_display(title), fill=tile_ink,
                                         font=(UI_FONT_FAMILY, 11, 'bold'), anchor='center')
-            desc_id = tile.create_text(0, 84, text=rtl_display(description), fill=tile_ink,
+            desc_id = tile.create_text(0, 80, text=rtl_display(description), fill=tile_ink,
                                        font=(UI_FONT_FAMILY, 8), anchor='center')
             tile_state = {'hover': False}
             def resize_tile(event, canvas=tile, ids=(shape, icon, icon_text, title_id, desc_id)):
                 w = max(190, int(event.width))
-                canvas.coords(ids[0], 14, 2, w-14, 2, w-4, 12, w-4, 120, w-14, 130,
-                              14, 130, 4, 120, 4, 12)
+                canvas.coords(ids[0], 14, 2, w-14, 2, w-4, 12, w-4, 100, w-14, 110,
+                              14, 110, 4, 100, 4, 12)
                 cx = w // 2
-                canvas.coords(ids[1], cx-23, 12, cx+23, 58)
-                canvas.coords(ids[2], cx, 35)
-                canvas.coords(ids[3], cx, 78)
-                canvas.coords(ids[4], cx, 105)
+                canvas.coords(ids[1], cx-20, 8, cx+20, 48)
+                canvas.coords(ids[2], cx, 28)
+                canvas.coords(ids[3], cx, 66)
+                canvas.coords(ids[4], cx, 88)
             tile.bind('<Configure>', resize_tile)
             def enter_tile(_event=None, canvas=tile, state=tile_state, shape_id=shape, border=tile_border):
                 state['hover'] = True
-                canvas.itemconfigure(shape_id, fill=('#304B41' if dark_mode else border))
+                canvas.itemconfigure(shape_id, fill=('#294B52' if dark_mode else '#F0F7F5'))
             def leave_tile(_event=None, canvas=tile, state=tile_state, shape_id=shape, bg=tile_bg):
                 state['hover'] = False
                 canvas.itemconfigure(shape_id, fill=bg)
@@ -2077,8 +2147,8 @@ class SchoolPassApp:
         intervention_head.pack(fill=X)
         ttk.Label(intervention_head, text='حالات تحتاج تدخلاً', style='Section.TLabel').pack(side=RIGHT)
         ttk.Button(intervention_head, text='الخروج المتأخر', command=self.show_open_exits).pack(side=LEFT, padx=3)
-        ttk.Button(intervention_head, text='رخص غير مطبوعة', command=lambda: self.show_intervention_list('unprinted')).pack(side=LEFT, padx=3)
-        ttk.Button(intervention_head, text='تأخر متكرر', command=lambda: self.show_intervention_list('repeated_late')).pack(side=LEFT, padx=3)
+        ttk.Button(intervention_head, text='رخص لم تُطبع', command=lambda: self.show_intervention_list('unprinted')).pack(side=LEFT, padx=3)
+        ttk.Button(intervention_head, text='التأخر المتكرر', command=lambda: self.show_intervention_list('repeated_late')).pack(side=LEFT, padx=3)
         self.intervention_text = DisplayStringVar(value='جارٍ فحص الحالات المفتوحة...')
         ttk.Label(intervention, textvariable=self.intervention_text, style='Subtitle.TLabel',
                   justify='right', wraplength=900).pack(fill=X, anchor=E, pady=(5, 0))
@@ -2129,7 +2199,7 @@ class SchoolPassApp:
             messagebox.showwarning('صلاحيات غير كافية', 'هذه الوظيفة متاحة لمدير النظام فقط.', parent=self.root)
             return
         win = Toplevel(self.root)
-        win.title('مركز إدارة تصميم لوحة القيادة')
+        win.title('مركز تخصيص لوحة القيادة')
         win.geometry('820x620')
         win.minsize(700, 540)
         win.transient(self.root)
@@ -2140,7 +2210,7 @@ class SchoolPassApp:
         prefs.setdefault('labels', {})
         prefs.setdefault('colors', {})
         keys = ['رخصة دخول — تأخر', 'تصريح خروج', 'عودة بعد الغياب', 'دخول خاص',
-                'سجل العمليات', 'الإحصائيات', 'إدارة التلاميذ', 'التقرير اليومي',
+                'سجل العمليات', 'الإحصاءات', 'إدارة التلاميذ', 'التقرير اليومي',
                 'الأساتذة والمواد', 'إعدادات المؤسسة']
         order = prefs.get('order', [])
         keys.sort(key=lambda key: order.index(key) if key in order else 999)
@@ -2227,7 +2297,7 @@ class SchoolPassApp:
         def reset():
             prefs.update({'order': [], 'hidden': [], 'labels': {}, 'colors': {}})
             keys[:] = ['رخصة دخول — تأخر', 'تصريح خروج', 'عودة بعد الغياب', 'دخول خاص',
-                       'سجل العمليات', 'الإحصائيات', 'إدارة التلاميذ', 'التقرير اليومي',
+                       'سجل العمليات', 'الإحصاءات', 'إدارة التلاميذ', 'التقرير اليومي',
                        'الأساتذة والمواد', 'إعدادات المؤسسة']
             render()
         ttk.Button(footer, text='استعادة التصميم الأصلي', command=reset).pack(side=RIGHT)
@@ -2255,11 +2325,13 @@ class SchoolPassApp:
             core.set_setting('theme', selected)
             make_style(self.root)
             self._apply_home_activity_tags()
-            surface_background = '#17211E' if selected == 'dark' else core.get_theme_colors()[1]
+            palette = getattr(self.root, '_schoolpass_palette', {})
+            surface_background = palette.get('bg', '#111827' if selected == 'dark' else '#F3F5F7')
+            sidebar_background = palette.get('green', '#0F766E' if selected == 'dark' else '#116B5B')
             if hasattr(self, 'main_scroll'):
                 self.main_scroll.set_canvas_background(surface_background)
             if hasattr(self, 'sidebar_scroll'):
-                self.sidebar_scroll.set_canvas_background('#17211E' if selected == 'dark' else core.get_theme_colors()[0])
+                self.sidebar_scroll.set_canvas_background(sidebar_background)
             if hasattr(self, 'launcher_tiles'):
                 self._rebuild_dashboard_view()
             if hasattr(self, 'theme_button'):
@@ -2290,7 +2362,7 @@ class SchoolPassApp:
         if hasattr(self, 'maximize_button'):
             self.maximize_button.configure(text='□ تكبير' if compact else '□ استعادة / تكبير')
             self.refresh_button.configure(text='⟳ تحديث' if compact else '⟳ تحديث البيانات')
-            self.update_button.configure(text='تحديثات' if compact else 'بحث عن تحديثات')
+            self.update_button.configure(text='تحديثات' if compact else 'التحقق من وجود تحديثات')
             self.theme_button.configure(text=('☀ نهاري' if compact else '☀ الوضع النهاري') if core.setting('theme', 'light') == 'dark'
                                         else ('☾ ليلي' if compact else '☾ الوضع الليلي'))
         if hasattr(self, 'customize_button'):
@@ -2643,9 +2715,18 @@ class SchoolPassApp:
             '• البرنامج ينشئ رموز QR ويطبعها، لكنه لا يمسحها بالكاميرا حاليًا.\\n'
             '• لا تعتمد على الرمز وحده؛ تحقق من بيانات الرخصة ووقت انتهائها.'
         )
-        text_box = Text(body, wrap='word', height=22, font=(UI_FONT_FAMILY, 11))
-        text_box.pack(fill=BOTH, expand=True)
+        help_wrap = ttk.Frame(body)
+        help_wrap.pack(fill=BOTH, expand=True)
+        text_box = Text(help_wrap, wrap='word', height=22, font=(UI_FONT_FAMILY, 10),
+                        background=getattr(self.root, '_schoolpass_palette', {}).get('surface', '#FFFFFF'),
+                        foreground=getattr(self.root, '_schoolpass_palette', {}).get('ink', '#243244'),
+                        relief='flat', padx=12, pady=10)
+        help_scroll = ttk.Scrollbar(help_wrap, orient='vertical', command=text_box.yview)
+        text_box.configure(yscrollcommand=help_scroll.set)
+        help_scroll.pack(side=RIGHT, fill=Y)
+        text_box.pack(side=LEFT, fill=BOTH, expand=True)
         text_box.insert('1.0', rtl_display(content))
+        text_box.tag_configure('rtl', justify='right', lmargin1=8, lmargin2=8, rmargin=8)
         text_box.configure(state='disabled')
         ttk.Button(body, text='إغلاق', command=win.destroy).pack(anchor=E, pady=(10, 0))
 
@@ -2659,7 +2740,7 @@ class SchoolPassApp:
         win.transient(self.root)
         body = ttk.Frame(win, padding=18)
         body.pack(fill=BOTH, expand=True)
-        ttk.Label(body, text='صحة النظام', style='Title.TLabel').pack(anchor=E)
+        ttk.Label(body, text='حالة النظام والنسخ الاحتياطية', style='Title.TLabel').pack(anchor=E)
         ttk.Label(body, text='فحص محلي للقاعدة والنسخ الاحتياطية ومساحة القرص؛ لا يحتاج إلى إنترنت.',
                   style='Subtitle.TLabel', wraplength=680, justify='right').pack(anchor=E, pady=(3, 12))
         report = ttk.Frame(body, style='Surface.TFrame', padding=12)
@@ -2796,8 +2877,12 @@ class SchoolPassApp:
         win.geometry('640x600')
         win.transient(self.root)
         ttk.Label(win, text=kind_label(row['kind']), style='Title.TLabel').pack(pady=(18, 5))
-        body = ttk.Frame(win)
-        body.pack(fill=BOTH, expand=True, padx=25, pady=10)
+        body_scroll = ScrollableFrame(
+            win, inner_style='TFrame',
+            canvas_background=getattr(self.root, '_schoolpass_palette', {}).get('bg', _window_background())
+        )
+        body_scroll.pack(fill=BOTH, expand=True, padx=25, pady=10)
+        body = body_scroll.inner
         creator = get_user(row['user_id']) if row['user_id'] is not None else None
         lines = [f"الرقم المرجعي: {row['record_no']}", f"الحالة: {status_label(row['status'])}", f"اسم التلميذ: {row['student_name']}",
                  f"القسم: {row['class_name']}", f"تاريخ ووقت الإصدار: {row['issued_at'] if row['issued_at'] else row['created_at']}", f"المشرف: {creator['display_name'] if creator else '—'}",
@@ -2966,7 +3051,12 @@ class SchoolPassApp:
         for col, title, width in [('student_key', 'رقم التعريف', 160), ('name', 'اسم التلميذ', 250), ('class_name', 'القسم', 300), ('gender', 'الجنس', 90), ('active', 'الحالة', 80)]:
             tree.heading(col, text=title, command=lambda c=col: sort_students(c))
             tree.column(col, width=width, anchor=E)
-        tree.pack(fill=BOTH, expand=True, padx=18, pady=(0, 6))
+        table_wrap = ttk.Frame(win)
+        table_wrap.pack(fill=BOTH, expand=True, padx=18, pady=(0, 6))
+        table_scroll = ttk.Scrollbar(table_wrap, orient='vertical', command=tree.yview)
+        tree.configure(yscrollcommand=table_scroll.set)
+        table_scroll.pack(side=RIGHT, fill=Y)
+        tree.pack(side=LEFT, fill=BOTH, expand=True)
         bottom = ttk.Frame(win)
         bottom.pack(fill=X, padx=18, pady=(0, 12))
 
@@ -3120,8 +3210,12 @@ class SchoolPassApp:
         heads = [('record_no','رقم الرخصة',135),('kind','نوع العملية',195),('created_at','التاريخ والوقت',155),('reason','السبب / الملاحظة',260),('status','الحالة',85),('supervisor','المشرف',130)]
         for col,title,width in heads:
             tree.heading(col,text=title); tree.column(col,width=width,anchor=E)
-        tree.tag_configure('late', background='#FFF8E8'); tree.tag_configure('absence', background='#EEF7FF')
-        tree.tag_configure('exit', background='#F0F7F2'); tree.tag_configure('special', background='#FFF1EC'); tree.tag_configure('cancelled', foreground='#A12D2D')
+        dark_profile = core.setting('theme', 'light') == 'dark'
+        tree.tag_configure('late', background='#453A25' if dark_profile else '#FFF8E8')
+        tree.tag_configure('absence', background='#253C4B' if dark_profile else '#EEF7FF')
+        tree.tag_configure('exit', background='#263F34' if dark_profile else '#F0F7F2')
+        tree.tag_configure('special', background='#4A302B' if dark_profile else '#FFF1EC')
+        tree.tag_configure('cancelled', foreground='#FF9C9C' if dark_profile else '#A12D2D')
         history_wrap = ttk.Frame(win)
         history_wrap.pack(fill=BOTH, expand=True, padx=12, pady=6)
         history_y = ttk.Scrollbar(history_wrap, orient='vertical', command=tree.yview)
@@ -3158,8 +3252,8 @@ class SchoolPassApp:
              self.monthly_report, 'إنشاء التقرير الشهري'),
             ('كشف حالات الخروج المفتوحة', 'قائمة مستقلة بالتلاميذ الذين لم تُسجل عودتهم بعد',
              self.create_open_exits_report, 'إنشاء كشف الخروج المفتوح'),
-            ('لوحة الإحصائيات', 'مؤشرات يومية وأسبوعية وشهرية ورسوم بيانية',
-             self.show_stats, 'عرض الإحصائيات'),
+            ('لوحة الإحصاءات', 'مؤشرات يومية وأسبوعية وشهرية ورسوم بيانية',
+             self.show_stats, 'عرض الإحصاءات'),
         ]
         if self.current_user['role'] == 'admin':
             cards.append(('التقرير اليومي التفصيلي', 'نموذج إداري A4 يتضمن تفاصيل الرخص الصادرة في اليوم',
@@ -3458,43 +3552,49 @@ class SchoolPassApp:
 
     def show_stats(self):
         win = Toplevel(self.root)
-        win.title('الإحصائيات والرسوم البيانية')
+        win.title('الإحصاءات والرسوم البيانية')
         win.geometry('1050x760')
         win.minsize(820, 600)
         win.transient(self.root)
-        ttk.Label(win, text='لوحة الإحصائيات والتقارير', style='Title.TLabel').pack(pady=(14, 5))
+        ttk.Label(win, text='لوحة الإحصاءات والتقارير', style='Title.TLabel').pack(pady=(14, 5))
         controls = ttk.Frame(win); controls.pack(fill=X,padx=18,pady=5)
         period = ComboStringVar(['اليوم','الأسبوع','الشهر'], value='الأسبوع')
         ttk.Label(controls,text='الفترة البيانية:').pack(side=RIGHT,padx=5)
         combo=ttk.Combobox(controls,textvariable=period,state='readonly',values=('اليوم','الأسبوع','الشهر'),width=12,justify='right')
         combo.pack(side=RIGHT,padx=5)
-        chart=Canvas(win,height=220,background='#FFFFFF',highlightthickness=1,highlightbackground='#E1EAE5')
+        dark_charts = core.setting('theme', 'light') == 'dark'
+        chart_bg = '#1B2535' if dark_charts else '#FFFFFF'
+        chart_ink = '#E8EEF5' if dark_charts else '#243244'
+        chart_muted = '#AAB6C5' if dark_charts else '#64748B'
+        chart_grid = '#334155' if dark_charts else '#EDF1F5'
+        chart_border = '#3B4B60' if dark_charts else '#E2E8F0'
+        chart=Canvas(win,height=220,background=chart_bg,highlightthickness=1,highlightbackground=chart_border)
         chart.pack(fill=X,padx=18,pady=8)
         def draw_chart(_e=None):
             data=core.dashboard_series({'اليوم':'day','الأسبوع':'week','الشهر':'month'}.get(period.get(),'week'))
             chart.delete('all'); chart.update_idletasks(); w=max(600,chart.winfo_width()); h=max(180,chart.winfo_height())
-            l,r,t,b=45,w-16,14,h-34; chart.create_line(l,b,r,b,fill='#D9E4DE')
-            series=[('late','تأخر','#D7A33B'),('absence_return','عودة بعد غياب','#4A89B8'),
-                    ('special_entry','دخول خاص','#B85A45'),('exit_permit','خروج','#2D8062'),('exit_return','إثبات عودة','#8A78B7')]
+            l,r,t,b=45,w-16,14,h-34; chart.create_line(l,b,r,b,fill=chart_border)
+            series=[('late','تأخر','#D8A84E'),('absence_return','عودة بعد غياب','#59A9D4'),
+                    ('special_entry','دخول خاص','#D97968'),('exit_permit','خروج','#42A98A'),('exit_return','إثبات عودة','#A38CE0')]
             mx=max([1]+[n for arr in data['series'].values() for n in arr]); gw=(r-l)/max(1,len(data['labels'])); bw=max(2,min(10,gw/5))
             for tick in range(4):
-                y=b-(b-t)*tick/3; chart.create_line(l,y,r,y,fill='#EDF2EF'); chart.create_text(l-8,y,text=str(round(mx*tick/3)),anchor='e',font=(UI_FONT_FAMILY,8),fill='#667A73')
+                y=b-(b-t)*tick/3; chart.create_line(l,y,r,y,fill=chart_grid); chart.create_text(l-8,y,text=str(round(mx*tick/3)),anchor='e',font=(UI_FONT_FAMILY,8),fill=chart_muted)
             for i,lab in enumerate(data['labels']):
                 cx=l+i*gw+gw/2
                 for j,(key,_name,color) in enumerate(series):
                     n=data['series'][key][i]; bh=(b-t)*n/mx
                     if n: chart.create_rectangle(cx+(j-1.5)*bw,b-bh,cx+(j-1.5)*bw+bw-1,b,fill=color,outline='')
-                if len(data['labels'])<=10 or i%5==0 or i==len(data['labels'])-1: chart.create_text(cx,b+13,text=lab,font=(UI_FONT_FAMILY,7),fill='#667A73')
+                if len(data['labels'])<=10 or i%5==0 or i==len(data['labels'])-1: chart.create_text(cx,b+13,text=lab,font=(UI_FONT_FAMILY,7),fill=chart_muted)
             x=r-5
             for _k,label,color in reversed(series):
-                chart.create_rectangle(x-88,3,x-80,11,fill=color,outline=''); chart.create_text(x-92,7,text=rtl_display(label),anchor='e',font=(UI_FONT_FAMILY,8),fill='#52665E'); x-=110
+                chart.create_rectangle(x-88,3,x-80,11,fill=color,outline=''); chart.create_text(x-92,7,text=rtl_display(label),anchor='e',font=(UI_FONT_FAMILY,8),fill=chart_muted); x-=110
         combo.bind('<<ComboboxSelected>>',draw_chart)
         frame=ttk.Frame(win);frame.pack(fill=BOTH,expand=True,padx=18,pady=8)
         text_widget=__import__('tkinter').Text(
             frame, wrap='word', font=(UI_FONT_FAMILY,10), height=14,
-            background=('#293B34' if core.setting('theme','light') == 'dark' else '#F8FBF9'),
-            foreground=('#E8F0EB' if core.setting('theme','light') == 'dark' else '#24352E'),
-            insertbackground=('#E8F0EB' if core.setting('theme','light') == 'dark' else '#24352E'),
+            background=('#223147' if dark_charts else '#F8FAFC'),
+            foreground=chart_ink,
+            insertbackground=chart_ink,
             relief='flat', bd=0, padx=12, pady=10, spacing1=2, spacing3=4)
         text_widget.tag_configure('rtl', justify='right', lmargin1=8, lmargin2=8, rmargin=8)
         sb=ttk.Scrollbar(frame,command=text_widget.yview);text_widget.configure(yscrollcommand=sb.set)
@@ -3515,7 +3615,7 @@ class SchoolPassApp:
                 text_widget.insert(END,rtl_display(('\n'.join(lines) if lines else 'لا توجد بيانات.')+'\n\n'),'rtl')
             text_widget.configure(state='disabled')
         bar=ttk.Frame(win);bar.pack(fill=X,padx=18,pady=(0,12))
-        ttk.Button(bar,text='تحديث الإحصائيات',command=refresh_text).pack(side=RIGHT,padx=4)
+        ttk.Button(bar,text='تحديث الإحصاءات',command=refresh_text).pack(side=RIGHT,padx=4)
         ttk.Button(bar,text='تقرير الطرد حسب الأستاذ',command=self.open_expulsion_report).pack(side=RIGHT,padx=4)
         ttk.Button(bar,text='إنشاء التقرير الشهري PDF',command=self.monthly_report,style='Accent.TButton').pack(side=RIGHT,padx=4)
         draw_chart();refresh_text()
@@ -3534,7 +3634,12 @@ class SchoolPassApp:
         for col, title, width in [('username', 'اسم الدخول', 150), ('display_name', 'الاسم الظاهر', 220), ('role', 'الدور', 100), ('active', 'الحالة', 90), ('created_at', 'تاريخ الإنشاء', 210)]:
             tree.heading(col, text=title)
             tree.column(col, width=width, anchor=E)
-        tree.pack(fill=BOTH, expand=True, padx=15, pady=8)
+        users_table = ttk.Frame(win)
+        users_table.pack(fill=BOTH, expand=True, padx=15, pady=8)
+        users_scroll = ttk.Scrollbar(users_table, orient='vertical', command=tree.yview)
+        tree.configure(yscrollcommand=users_scroll.set)
+        users_scroll.pack(side=RIGHT, fill=Y)
+        tree.pack(side=LEFT, fill=BOTH, expand=True)
         uid_me = self.current_user['id']
 
         def refresh():
@@ -3619,10 +3724,14 @@ class SchoolPassApp:
                                   ('active', 'الحالة', 100), ('imported_at', 'آخر تحديث', 180)]:
             tree.heading(col, text=title)
             tree.column(col, width=width, anchor=E)
-        tree.pack(fill=BOTH, expand=True, padx=6, pady=6)
+        teachers_scroll = ttk.Scrollbar(table_card, orient='vertical', command=tree.yview)
+        tree.configure(yscrollcommand=teachers_scroll.set)
+        teachers_scroll.pack(side=RIGHT, fill=Y)
+        tree.pack(side=LEFT, fill=BOTH, expand=True, padx=6, pady=6)
         try:
-            tree.tag_configure('active', background='#E8F4ED')
-            tree.tag_configure('inactive', background='#FCECEC')
+            dark_rows = core.setting('theme', 'light') == 'dark'
+            tree.tag_configure('active', background='#203B35' if dark_rows else '#E8F4ED')
+            tree.tag_configure('inactive', background='#442B34' if dark_rows else '#FCECEC')
         except Exception:
             pass
 
@@ -3893,7 +4002,7 @@ class SchoolPassApp:
         if self.current_user['role'] != 'admin':
             return
         win = Toplevel(self.root)
-        win.title('سجل التدقيق')
+        win.title('سجل الأنشطة الإدارية')
         win.geometry('1050x600')
         win.transient(self.root)
         cols = ('happened_at', 'username', 'action', 'target_type', 'target_id', 'description')
@@ -3901,7 +4010,14 @@ class SchoolPassApp:
         for col, title, width in [('happened_at', 'التاريخ والوقت', 155), ('username', 'المستخدم', 120), ('action', 'العملية', 190), ('target_type', 'النوع', 90), ('target_id', 'المعرف', 90), ('description', 'التفاصيل', 370)]:
             tree.heading(col, text=title)
             tree.column(col, width=width, anchor=E)
-        tree.pack(fill=BOTH, expand=True, padx=12, pady=12)
+        table_wrap = ttk.Frame(win)
+        table_wrap.pack(fill=BOTH, expand=True, padx=12, pady=12)
+        audit_y = ttk.Scrollbar(table_wrap, orient='vertical', command=tree.yview)
+        audit_x = ttk.Scrollbar(table_wrap, orient='horizontal', command=tree.xview)
+        tree.configure(yscrollcommand=audit_y.set, xscrollcommand=audit_x.set)
+        audit_y.pack(side=RIGHT, fill=Y)
+        audit_x.pack(side='bottom', fill=X)
+        tree.pack(side=LEFT, fill=BOTH, expand=True)
         with db_connect() as conn:
             rows = conn.execute('SELECT a.*,u.username FROM audit_logs a LEFT JOIN users u ON a.user_id=u.id ORDER BY a.id DESC LIMIT 2000').fetchall()
         for r in rows:

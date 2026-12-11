@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-EXPECTED = "4.10.0"
+EXPECTED = "4.11.0"
 
 
 def main() -> int:
@@ -16,6 +16,8 @@ def main() -> int:
     version_file = (ROOT / "VERSION.txt").read_text(encoding="utf-8").strip()
     app_version = re.search(r'^APP_VERSION\s*=\s*[\"\']([^\"\']+)', core, re.M)
     setup_version = re.search(r'^#define\s+MyAppVersion\s+[\"\']([^\"\']+)', setup, re.M)
+    setup_file_version = re.search(r'^VersionInfoVersion\s*=\s*([0-9.]+)', setup, re.M)
+    setup_product_version = re.search(r'^VersionInfoProductVersion\s*=\s*([0-9.]+)', setup, re.M)
     if not app_version:
         errors.append("APP_VERSION is missing from schoolpass_core.py")
     elif app_version.group(1) != EXPECTED:
@@ -26,6 +28,14 @@ def main() -> int:
         errors.append("MyAppVersion is missing from SchoolPass_Setup.iss")
     elif setup_version.group(1) != EXPECTED:
         errors.append(f"Installer version mismatch: {setup_version.group(1)}")
+    if not setup_file_version:
+        errors.append("VersionInfoVersion is missing from SchoolPass_Setup.iss")
+    elif setup_file_version.group(1) != f"{EXPECTED}.0":
+        errors.append(f"Windows file version mismatch: {setup_file_version.group(1)}")
+    if not setup_product_version:
+        errors.append("VersionInfoProductVersion is missing from SchoolPass_Setup.iss")
+    elif setup_product_version.group(1) != EXPECTED:
+        errors.append(f"Windows product version mismatch: {setup_product_version.group(1)}")
 
     required = [
         "app.py", "schoolpass_core.py", "requirements.txt", "requirements_dev.txt",
@@ -51,6 +61,12 @@ def main() -> int:
     workflow = (ROOT / ".github/workflows/release-windows.yml").read_text(encoding="utf-8") if (ROOT / ".github/workflows/release-windows.yml").exists() else ""
     if "dist/SchoolPass_Setup.exe" not in workflow:
         errors.append("GitHub release workflow does not publish SchoolPass_Setup.exe")
+    if f"[publish-{EXPECTED}]" not in workflow:
+        errors.append(f"Release workflow publish marker does not match {EXPECTED}")
+    if f"SchoolPass-{EXPECTED}-Windows-x64" not in workflow:
+        errors.append("Windows artifact name does not match the current release version")
+    if f"'v{EXPECTED}'" not in workflow:
+        errors.append("Release tag fallback does not match the current version")
     app_source = (ROOT / "app.py").read_text(encoding="utf-8")
     if "schoolpass_setup.exe" not in app_source.lower():
         errors.append("In-app update checker does not verify the setup asset")

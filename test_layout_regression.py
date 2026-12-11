@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import time
 import unittest
 from pathlib import Path
 
@@ -116,6 +117,61 @@ class MainScrollTests(unittest.TestCase):
                 child.destroy()
 
 
+    def test_toplevel_geometry_is_screen_fit_and_centered_on_owner(self):
+        """Oversized dialogs must be clamped to the display and centered without manual dragging."""
+        from tkinter import Toplevel
+        screen_w, screen_h = _ROOT.winfo_screenwidth(), _ROOT.winfo_screenheight()
+        owner_w, owner_h = min(820, screen_w - 120), min(580, screen_h - 140)
+        _ROOT.geometry(f"{owner_w}x{owner_h}+20+20")
+        _ROOT.deiconify()
+        _ROOT.update()
+        win = Toplevel(_ROOT)
+        win.geometry("620x420")
+        for _ in range(8):
+            _ROOT.update()
+        time.sleep(0.12)  # allow the Windows window manager and delayed centering callback to finish
+        _ROOT.update()
+        try:
+            owner_center_x = _ROOT.winfo_rootx() + _ROOT.winfo_width() / 2
+            owner_center_y = _ROOT.winfo_rooty() + _ROOT.winfo_height() / 2
+            dialog_center_x = win.winfo_rootx() + win.winfo_width() / 2
+            dialog_center_y = win.winfo_rooty() + win.winfo_height() / 2
+            self.assertLessEqual(abs(dialog_center_x - owner_center_x), 24)
+            self.assertLessEqual(abs(dialog_center_y - owner_center_y), 24)
+        finally:
+            win.destroy()
+        # An oversized dialog must open maximized on Windows rather than being
+        # silently shrunk to a clipped fixed-size window.
+        large = Toplevel(_ROOT)
+        large.geometry("1800x1200")
+        for _ in range(8):
+            _ROOT.update()
+        time.sleep(0.12)
+        _ROOT.update()
+        try:
+            self.assertLessEqual(large.winfo_width(), screen_w + 2)
+            self.assertLessEqual(large.winfo_height(), screen_h + 2)
+            if sys.platform == "win32":
+                self.assertEqual(large.state(), "zoomed")
+        finally:
+            large.destroy()
+            _ROOT.withdraw()
+        # Login/setup dialogs can be created while the Tk root is withdrawn.
+        # They must center on the screen, not around the hidden 1x1 root.
+        startup = Toplevel(_ROOT)
+        startup.geometry("620x420")
+        for _ in range(8):
+            _ROOT.update()
+        time.sleep(0.12)
+        _ROOT.update()
+        try:
+            startup_center_x = startup.winfo_rootx() + startup.winfo_width() / 2
+            startup_center_y = startup.winfo_rooty() + startup.winfo_height() / 2
+            self.assertLessEqual(abs(startup_center_x - screen_w / 2), 24)
+            self.assertLessEqual(abs(startup_center_y - screen_h / 2), 24)
+        finally:
+            startup.destroy()
+
     def test_stats_period_selector_is_shaped_and_actually_switches_the_chart(self):
         """The period combobox showed raw (reversed) Arabic and its selection never matched the logical
         keys, so the chart always stayed on 'week'; the legend labels were also drawn unshaped."""
@@ -148,13 +204,23 @@ class MainScrollTests(unittest.TestCase):
             self.assertEqual(combo.tk.globalgetvar(var_name), app.rtl_display("الأسبوع"))
             def labels():
                 return [chart.itemcget(i, "text") for i in chart.find_all() if chart.type(i) == "text"]
-            week_count = len(labels())
-            self.assertIn(app.rtl_display("تأخر"), labels())
+            week_labels = labels()
+            self.assertIn(app.rtl_display("تأخر"), week_labels)
             combo.tk.globalsetvar(var_name, app.rtl_display("الشهر"))   # what picking an entry does
             combo.event_generate("<<ComboboxSelected>>")
             for _ in range(10):
                 _ROOT.update()
-            self.assertGreater(len(labels()), week_count, "month view must draw more day labels than week view")
+            month_labels = labels()
+            # A month view contains only dates from day 1 to today. Early in a
+            # month it can legitimately have fewer visible tick labels than a
+            # 7-day view, so verify the actual month boundaries rather than
+            # assuming the month is always longer than a week.
+            from datetime import date
+            first_day = date.today().replace(day=1).strftime("%d/%m")
+            today_label = date.today().strftime("%d/%m")
+            self.assertIn(first_day, month_labels)
+            self.assertIn(today_label, month_labels)
+            self.assertNotEqual(month_labels, week_labels, "selecting month must redraw the chart with month dates")
         finally:
             for child in list(_ROOT.winfo_children()):
                 child.destroy()

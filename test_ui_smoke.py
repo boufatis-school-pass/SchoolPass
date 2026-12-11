@@ -167,8 +167,8 @@ class TestGuiSmoke(unittest.TestCase):
         for uid in (self.admin, self.sup):
             a = self.make_app(uid)
             if uid == self.admin:
-                self.assertTrue(hasattr(a, "customize_button"), "يجب أن يظهر زر إدارة تصميم لوحة القيادة للمدير")
-                self.assertEqual(a.customize_button.kw.get("text"), self.app.rtl_display("⚙  إدارة تصميم لوحة القيادة"))
+                self.assertTrue(hasattr(a, "customize_button"), "يجب أن يظهر زر تخصيص لوحة القيادة للمدير")
+                self.assertEqual(a.customize_button.kw.get("text"), self.app.rtl_display("⚙  تخصيص لوحة القيادة"))
             else:
                 self.assertFalse(hasattr(a, "customize_button"), "لا تظهر أدوات تخصيص المدير للمشرف")
             with mock.patch.object(self.app, "ask_text", return_value="سبب تجريبي"), mock.patch.object(self.app, "ask_password", return_value="NewPassword456!"):
@@ -311,7 +311,7 @@ class TestGuiSmoke(unittest.TestCase):
         self.assertEqual(app.maximize_button.kw.get('text'), self.app.rtl_display('□ تكبير'))
         app._adapt_dashboard_layout(1200)
         self.assertEqual(app.maximize_button.kw.get('text'), self.app.rtl_display('□ استعادة / تكبير'))
-        self.assertEqual(app.update_button.kw.get('text'), self.app.rtl_display('بحث عن تحديثات'))
+        self.assertEqual(app.update_button.kw.get('text'), self.app.rtl_display('التحقق من وجود تحديثات'))
         self.assertTrue(hasattr(app, 'customize_button'))
         self.assertEqual(len(app.kpi_cards), 6)
         self.assertFalse(hasattr(app, 'dashboard_chart'))
