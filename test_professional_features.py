@@ -97,6 +97,16 @@ class TestProfessionalFeatures(unittest.TestCase):
         with self.assertRaises(ValueError):
             core.create_a4_two_record_sheet([self.r1['id'], self.r1['id']])
 
+    def test_guardian_schema_migration_keeps_existing_records(self):
+        before = core.query_records(self.supervisor)
+        core.init_db()
+        with core.db_connect() as conn:
+            table = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='student_guardians'").fetchone()
+            self.assertIsNotNone(table)
+            self.assertEqual(conn.execute('SELECT COUNT(*) FROM students').fetchone()[0], 2)
+            self.assertEqual(conn.execute('SELECT COUNT(*) FROM records').fetchone()[0], len(before))
+        self.assertEqual(core.setting('schema_version'), '9')
+
     def test_guardian_contacts_are_admin_only_validated_and_audited(self):
         saved = core.save_student_guardian_as(self.admin, self.s1['student_key'], {
             'guardian_name': 'ولي تجريبي', 'relationship': 'الأب',
