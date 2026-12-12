@@ -3242,7 +3242,66 @@ class SchoolPassApp:
         ttk.Button(actions,text='حفظ البيانات',command=save,style='Accent.TButton').pack(side=RIGHT,padx=4)
         ttk.Button(actions,text='جهة اتصال جديدة',command=clear).pack(side=RIGHT,padx=4)
         ttk.Button(actions,text='إيقاف جهة الاتصال المحددة',command=deactivate).pack(side=RIGHT,padx=4)
+        def open_contact_log():
+            chosen = tree.selection()
+            if not chosen:
+                messagebox.showinfo('اختيار','حدد ولي الأمر أولًا لعرض سجل التواصل.',parent=win)
+                return
+            self.manage_guardian_contact_log(int(chosen[0]), student_key)
+        ttk.Button(actions,text='سجل التواصل',command=open_contact_log).pack(side=RIGHT,padx=4)
         ttk.Button(actions,text='إغلاق',command=win.destroy).pack(side=LEFT,padx=4)
+        refresh()
+
+    def manage_guardian_contact_log(self, contact_id: int, student_key: str):
+        """Display and append the permanent communication history for one guardian."""
+        win = Toplevel(self.root)
+        configure_window(win, 'سجل التواصل مع ولي الأمر', '900x560')
+        win.transient(self.root)
+        add_dialog_header(win, 'سجل التواصل',
+                          f'التلميذ: {student_key} — السجل محفوظ محليًا ولا يمكن حذف قيوده بعد تسجيلها')
+        body = ttk.Frame(win, style='DialogBody.TFrame')
+        body.pack(fill=BOTH, expand=True, padx=16, pady=12)
+        columns = ('date', 'channel', 'summary', 'author')
+        tree = ttk.Treeview(body, columns=columns, show='headings', height=12)
+        for col, title, width in [('date','تاريخ التواصل',155),('channel','الطريقة',130),
+                                  ('summary','ملخص التواصل',420),('author','سجلها',130)]:
+            tree.heading(col, text=title)
+            tree.column(col, width=width, anchor=E)
+        tree.pack(fill=BOTH, expand=True, pady=(0, 10))
+        form = ttk.LabelFrame(body, text='إضافة تواصل جديد', padding=10)
+        form.pack(fill=X)
+        channel = StringVar(value='مكالمة هاتفية')
+        summary = StringVar()
+        ttk.Label(form, text='طريقة التواصل').pack(side=RIGHT, padx=5)
+        ttk.Combobox(form, textvariable=channel,
+                     values=('مكالمة هاتفية','لقاء مباشر','رسالة','أخرى'),
+                     state='readonly', width=18).pack(side=RIGHT, padx=5)
+        ttk.Label(form, text='ملخص التواصل').pack(side=RIGHT, padx=5)
+        ttk.Entry(form, textvariable=summary, justify='right').pack(side=RIGHT, fill=X, expand=True, padx=5)
+        def refresh():
+            tree.delete(*tree.get_children())
+            try:
+                rows = core.list_guardian_contact_logs(contact_id, self.current_user['id'])
+            except USER_ERRORS as exc:
+                show_error(win, 'تعذر تحميل سجل التواصل', exc)
+                return
+            for item in rows:
+                tree.insert('', END, iid=str(item['id']), values=(
+                    item['happened_at'], item['channel'], item['summary'], item.get('author') or '—'))
+        def save():
+            try:
+                core.add_guardian_contact_log(contact_id, self.current_user['id'],
+                                              channel.get(), summary.get())
+            except USER_ERRORS as exc:
+                show_error(win, 'تعذر حفظ سجل التواصل', exc)
+                return
+            summary.set('')
+            refresh()
+            messagebox.showinfo('تم الحفظ', 'أُضيفت واقعة التواصل إلى السجل.', parent=win)
+        actions = ttk.Frame(body)
+        actions.pack(fill=X, pady=(10, 0))
+        ttk.Button(actions, text='حفظ التواصل', command=save, style='Accent.TButton').pack(side=RIGHT, padx=4)
+        ttk.Button(actions, text='إغلاق', command=win.destroy).pack(side=LEFT, padx=4)
         refresh()
 
     def show_student_profile(self, student_id: int):
