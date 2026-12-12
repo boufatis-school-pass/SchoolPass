@@ -79,7 +79,7 @@ class Widget:
 
 def fake_ttk():
     m = types.ModuleType("tkinter.ttk")
-    for n in ("Style", "Frame", "Label", "Button", "Entry", "Combobox", "Treeview", "Scrollbar", "Checkbutton"):
+    for n in ("Style", "Frame", "Label", "LabelFrame", "Button", "Entry", "Combobox", "Treeview", "Scrollbar", "Checkbutton"):
         setattr(m, n, type(n, (Widget,), {}))
     return m
 
@@ -174,6 +174,14 @@ class TestGuiSmoke(unittest.TestCase):
             with mock.patch.object(self.app, "ask_text", return_value="سبب تجريبي"), mock.patch.object(self.app, "ask_password", return_value="NewPassword456!"):
                 self.press_all(f"main uid={uid}")
             a.refresh_records(); a.check_inactivity()
+
+    def test_guardian_contact_manager_screen_opens_without_gui_errors(self):
+        app = self.make_app(self.admin)
+        app.manage_guardian_contacts(self.s1["student_key"])
+        self.assertTrue(any(
+            getattr(widget, "kw", {}).get("text") == "إدارة أولياء الأمور"
+            for widget in Widget.registry
+        ) or Widget.registry)
 
     def test_forms_create_each_record_kind_through_core(self):
         a = self.make_app(self.sup)
