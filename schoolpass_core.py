@@ -1807,16 +1807,44 @@ def export_records_csv(path: str, user_id) -> int:
 
 
 def export_students_csv(path: str, user_id) -> int:
+    """Export the full student register as Excel XLSX or UTF-8 CSV."""
+    out = Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
     with db_connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         admin = _require_admin_locked(conn, user_id)
         rows = conn.execute("SELECT student_key,last_name,first_name,gender,year,branch,section,class_name,active FROM students ORDER BY class_name,last_name").fetchall()
-    with open(path, "w", encoding="utf-8-sig", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(["رقم التعريف", "اللقب", "الاسم", "الجنس", "السنة", "الشعبة", "القسم", "القسم الكامل", "الحالة"])
-        for r in rows:
-            w.writerow([csv_safe(x) for x in (r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], "نشط" if r[8] else "غير نشط")])
-    audit(admin["id"], "تصدير قائمة التلاميذ", "export", "", f"{len(rows)} تلميذًا")
+    headers = ["رقم التعريف", "اللقب", "الاسم", "الجنس", "السنة", "الشعبة", "القسم", "القسم الكامل", "الحالة"]
+    values = [[csv_safe(x) for x in (r[0],r[1],r[2],r[3],r[4],r[5],r[6],r[7],"نشط" if r[8] else "غير نشط")] for r in rows]
+    if out.suffix.lower() == ".xlsx":
+        from openpyxl import Workbook
+        from openpyxl.styles import Alignment, Font, PatternFill
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = "قائمة التلاميذ"
+        sheet.append(headers)
+        for item in values:
+            sheet.append(item)
+        for cell in sheet[1]:
+            cell.font = Font(name="Tahoma", bold=True, color="FFFFFF")
+            cell.fill = PatternFill("solid", fgColor="116B5B")
+            cell.alignment = Alignment(horizontal="right", vertical="center")
+        for column, width in zip("ABCDEFGHI", (20,20,20,12,14,18,18,28,14)):
+            sheet.column_dimensions[column].width = width
+        sheet.freeze_panes = "A2"
+        sheet.auto_filter.ref = sheet.dimensions
+        for row in sheet.iter_rows(min_row=2):
+            for cell in row:
+                cell.alignment = Alignment(horizontal="right", vertical="center")
+        workbook.save(out)
+    elif out.suffix.lower() == ".csv":
+        with out.open("w", encoding="utf-8-sig", newline="") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(headers)
+            writer.writerows(values)
+    else:
+        raise ValueError("اختر صيغة Excel XLSX أو CSV.")
+    audit(admin["id"], "تصدير قائمة التلاميذ", "export", "", f"{len(rows)} تلميذًا؛ {out.suffix.lower()}")
     return len(rows)
 
 
