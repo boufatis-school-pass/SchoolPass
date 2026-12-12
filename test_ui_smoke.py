@@ -177,7 +177,6 @@ class TestGuiSmoke(unittest.TestCase):
 
     def test_guardian_contact_manager_screen_opens_without_gui_errors(self):
         app = self.make_app(self.admin)
-        app.manage_guardian_contacts(self.s1["student_key"])
         before = len(COMMANDS)
         app.manage_guardian_contacts(self.s1["student_key"])
         self.assertGreater(len(COMMANDS), before, "يجب أن تُنشأ أزرار إدارة بيانات ولي الأمر")
@@ -187,7 +186,6 @@ class TestGuiSmoke(unittest.TestCase):
             self.s1["student_key"], self.admin, "ولي", "الأب", "0550666777")
         core.add_guardian_contact_log(contact["id"], self.admin, "رسالة", "رسالة تجريبية")
         app = self.make_app(self.admin)
-        app.manage_guardian_contact_log(contact["id"], self.s1["student_key"])
         before = len(COMMANDS)
         app.manage_guardian_contact_log(contact["id"], self.s1["student_key"])
         self.assertGreater(len(COMMANDS), before, "يجب أن تُنشأ أزرار سجل التواصل")
