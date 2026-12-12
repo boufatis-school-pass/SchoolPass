@@ -33,6 +33,35 @@ class TestProfessionalFeatures(unittest.TestCase):
         self.r1 = core.create_late_slip(self.s1, self.supervisor, 'تأخر بسبب النقل')
         self.r2 = core.create_late_slip(self.s2, self.supervisor, 'تأخر تجريبي')
 
+    def test_guardian_contacts_create_update_and_deactivate_with_audit(self):
+        created = core.save_guardian_contact(
+            self.s1["student_key"], self.admin, "ولي تجريبي", "الأب",
+            "0550123456", "guardian@example.com", "الاتصال بعد الرابعة")
+        self.assertEqual(created["phone"], "0550123456")
+        self.assertEqual(len(core.list_guardian_contacts(self.s1["student_key"], self.supervisor)), 1)
+        updated = core.save_guardian_contact(
+            self.s1["student_key"], self.admin, "ولي معدل", "الأم",
+            "0550765432", "", "", created["id"])
+        self.assertEqual(updated["guardian_name"], "ولي معدل")
+        self.assertEqual(len(core.list_guardian_contacts(self.s1["student_key"], self.admin)), 1)
+        with self.assertRaises(ValueError):
+            core.save_guardian_contact(self.s1["student_key"], self.admin, "اسم", "الأب", "bad-number")
+        core.deactivate_guardian_contact(created["id"], self.admin)
+        self.assertEqual(core.list_guardian_contacts(self.s1["student_key"], self.admin), [])
+        with core.db_connect() as conn:
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) FROM audit_logs WHERE target_type='guardian_contact'").fetchone()[0], 3)
+            self.assertEqual(conn.execute(
+                "SELECT active FROM guardian_contacts WHERE id=?", (created["id"],)).fetchone()[0], 0)
+
+    def test_guardian_contacts_reject_cross_student_updates(self):
+        created = core.save_guardian_contact(
+            self.s1["student_key"], self.admin, "ولي", "الأب", "0550111222")
+        with self.assertRaises(ValueError):
+            core.save_guardian_contact(
+                self.s2["student_key"], self.admin, "تغيير", "الأم", "0550333444",
+                contact_id=created["id"])
+
     def test_dashboard_series_periods_return_consistent_counts(self):
         for period in ('day', 'week', 'month'):
             data = core.dashboard_series(period)
