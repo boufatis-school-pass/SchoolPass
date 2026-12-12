@@ -2,6 +2,7 @@
 """Regression tests for 2.2 Professional dashboard, filters, exports and student history queries."""
 from __future__ import annotations
 import csv
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -32,6 +33,77 @@ class TestProfessionalFeatures(unittest.TestCase):
         self.admin, self.supervisor, self.s1, self.s2 = reset_db()
         self.r1 = core.create_late_slip(self.s1, self.supervisor, 'تأخر بسبب النقل')
         self.r2 = core.create_late_slip(self.s2, self.supervisor, 'تأخر تجريبي')
+
+    def test_guardian_contacts_create_update_and_deactivate_with_audit(self):
+        created = core.save_guardian_contact(
+            self.s1["student_key"], self.admin, "ولي تجريبي", "الأب",
+            "0550123456", "guardian@example.com", "الاتصال بعد الرابعة")
+        self.assertEqual(created["phone"], "0550123456")
+        self.assertEqual(len(core.list_guardian_contacts(self.s1["student_key"], self.supervisor)), 1)
+        updated = core.save_guardian_contact(
+            self.s1["student_key"], self.admin, "ولي معدل", "الأم",
+            "0550765432", "", "", created["id"])
+        self.assertEqual(updated["guardian_name"], "ولي معدل")
+        self.assertEqual(len(core.list_guardian_contacts(self.s1["student_key"], self.admin)), 1)
+        with self.assertRaises(ValueError):
+            core.save_guardian_contact(self.s1["student_key"], self.admin, "اسم", "الأب", "bad-number")
+        core.deactivate_guardian_contact(created["id"], self.admin)
+        self.assertEqual(core.list_guardian_contacts(self.s1["student_key"], self.admin), [])
+        with core.db_connect() as conn:
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) FROM audit_logs WHERE target_type='guardian_contact'").fetchone()[0], 3)
+            self.assertEqual(conn.execute(
+                "SELECT active FROM guardian_contacts WHERE id=?", (created["id"],)).fetchone()[0], 0)
+
+    def test_guardian_communication_history_is_append_only_and_audited(self):
+        contact = core.save_guardian_contact(
+            self.s1["student_key"], self.admin, "ولي", "الأب", "0550999888")
+        entry = core.add_guardian_contact_log(
+            contact["id"], self.supervisor, "مكالمة هاتفية", "تم إبلاغ الولي بموعد الاجتماع")
+        history = core.list_guardian_contact_logs(contact["id"], self.admin)
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0]["channel"], "مكالمة هاتفية")
+        self.assertEqual(history[0]["author"], "مشرف أول")
+        with self.assertRaises(ValueError):
+            core.add_guardian_contact_log(contact["id"], self.admin, "زيارة", "طريقة غير معتمدة")
+        with self.assertRaises(sqlite3.IntegrityError):
+            with core.db_connect() as conn:
+                conn.execute("UPDATE guardian_contact_logs SET summary='تغيير' WHERE id=?", (entry["id"],))
+        with self.assertRaises(sqlite3.IntegrityError):
+            with core.db_connect() as conn:
+                conn.execute("DELETE FROM guardian_contact_logs WHERE id=?", (entry["id"],))
+        with core.db_connect() as conn:
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) FROM audit_logs WHERE target_type='guardian_contact_log'").fetchone()[0], 1)
+
+    def test_student_register_exports_to_xlsx_and_can_be_reimported(self):
+        path = Path(tempfile.mkdtemp(dir=testenv.ROOT)) / "student-register.xlsx"
+        count = core.export_students_csv(str(path), self.admin)
+        self.assertEqual(count, 2)
+        self.assertTrue(path.exists())
+        imported = core.read_students_file(str(path))
+        self.assertEqual(len(imported), 2)
+        self.assertEqual({row["raw_key"] for row in imported}, {"P-001", "P-002"})
+
+    def test_deactivated_guardian_phone_can_be_added_again(self):
+        first = core.save_guardian_contact(
+            self.s1["student_key"], self.admin, "ولي", "الأب", "0550444555")
+        with self.assertRaises(ValueError):
+            core.save_guardian_contact(
+                self.s1["student_key"], self.admin, "ولي آخر", "الأم", "0550444555")
+        core.deactivate_guardian_contact(first["id"], self.admin)
+        replacement = core.save_guardian_contact(
+            self.s1["student_key"], self.admin, "ولي جديد", "الأم", "0550444555")
+        self.assertNotEqual(first["id"], replacement["id"])
+        self.assertEqual(len(core.list_guardian_contacts(self.s1["student_key"], self.admin)), 1)
+
+    def test_guardian_contacts_reject_cross_student_updates(self):
+        created = core.save_guardian_contact(
+            self.s1["student_key"], self.admin, "ولي", "الأب", "0550111222")
+        with self.assertRaises(ValueError):
+            core.save_guardian_contact(
+                self.s2["student_key"], self.admin, "تغيير", "الأم", "0550333444",
+                contact_id=created["id"])
 
     def test_dashboard_series_periods_return_consistent_counts(self):
         for period in ('day', 'week', 'month'):

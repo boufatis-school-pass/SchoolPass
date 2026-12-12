@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 APP_NAME = "SchoolPass"
-APP_VERSION = "4.13.0"
+APP_VERSION = "4.14.0"
 SCHOOL_NAME = "ثانوية المجاهد بسجراري لخضر بوفاطيس"
 MINISTRY_NAME = "الجمهورية الجزائرية الديمقراطية الشعبية — وزارة التربية الوطنية"
 QR_VALIDITY_HOURS = 2
@@ -173,7 +173,7 @@ def db_connect() -> sqlite3.Connection:
     return conn
 
 
-SCHEMA_VERSION = "8"
+SCHEMA_VERSION = "10"
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -201,6 +201,37 @@ CREATE TABLE IF NOT EXISTS students (
     active INTEGER NOT NULL DEFAULT 1,
     imported_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS guardian_contacts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_key TEXT NOT NULL,
+    guardian_name TEXT NOT NULL,
+    relationship TEXT NOT NULL DEFAULT '',
+    phone TEXT NOT NULL,
+    email TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY(student_key) REFERENCES students(student_key)
+);
+CREATE INDEX IF NOT EXISTS idx_guardian_student ON guardian_contacts(student_key, active);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_guardian_active_phone ON guardian_contacts(student_key, phone) WHERE active=1;
+CREATE TABLE IF NOT EXISTS guardian_contact_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    contact_id INTEGER NOT NULL,
+    happened_at TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    user_id INTEGER,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(contact_id) REFERENCES guardian_contacts(id),
+    FOREIGN KEY(user_id) REFERENCES users(id)
+);
+CREATE INDEX IF NOT EXISTS idx_guardian_logs_contact ON guardian_contact_logs(contact_id, happened_at DESC);
+CREATE TRIGGER IF NOT EXISTS trg_guardian_logs_no_delete BEFORE DELETE ON guardian_contact_logs
+BEGIN SELECT RAISE(ABORT, 'guardian contact history cannot be deleted'); END;
+CREATE TRIGGER IF NOT EXISTS trg_guardian_logs_no_update BEFORE UPDATE ON guardian_contact_logs
+BEGIN SELECT RAISE(ABORT, 'guardian contact history is immutable'); END;
 CREATE TABLE IF NOT EXISTS teachers (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     teacher_name TEXT NOT NULL COLLATE NOCASE,
@@ -1250,6 +1281,127 @@ def update_student_as(actor, student_id: int, fields: dict) -> sqlite3.Row:
                       f"{old['student_key']}: {student_name(old)} → {clean['first_name']} {clean['last_name']}؛ القسم: {clean['class_name']}"))
         return conn.execute("SELECT * FROM students WHERE id=?", (int(student_id),)).fetchone()
 
+def list_guardian_contacts(student_key: str, user_id) -> list[dict]:
+    """List active guardian contacts for one existing pupil."""
+    require_user(user_id)
+    key = str(student_key or "").strip()
+    if not key:
+        raise ValueError("رقم تعريف التلميذ غير صالح.")
+    with db_connect() as conn:
+        if not conn.execute("SELECT 1 FROM students WHERE student_key=?", (key,)).fetchone():
+            raise ValueError("التلميذ غير موجود.")
+        rows = conn.execute(
+            "SELECT * FROM guardian_contacts WHERE student_key=? AND active=1 ORDER BY id",
+            (key,)).fetchall()
+    return [dict(row) for row in rows]
+
+
+def save_guardian_contact(student_key: str, user_id, guardian_name: str, relationship: str,
+                          phone: str, email: str = "", notes: str = "", contact_id: int | None = None) -> dict:
+    """Create or update a guardian contact without changing the student's permanent key."""
+    user = require_user(user_id)
+    key = str(student_key or "").strip()
+    name, relation = str(guardian_name or "").strip(), str(relationship or "").strip()
+    phone = normalize_digits(str(phone or "")).strip()
+    email, notes = str(email or "").strip(), str(notes or "").strip()
+    if not key or not name or not relation or not phone:
+        raise ValueError("رقم التلميذ واسم الولي وصلة القرابة ورقم الهاتف حقول إلزامية.")
+    if len(name) > 100 or len(relation) > 60 or len(phone) > 30 or len(email) > 120 or len(notes) > 500:
+        raise ValueError("تجاوز أحد الحقول الحد المسموح به.")
+    if not re.fullmatch(r"[+0-9() .-]{6,30}", phone):
+        raise ValueError("رقم الهاتف غير صالح.")
+    if email and (len(email) > 120 or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email)):
+        raise ValueError("البريد الإلكتروني غير صالح.")
+    with db_connect() as conn:
+        if not conn.execute("SELECT 1 FROM students WHERE student_key=?", (key,)).fetchone():
+            raise ValueError("التلميذ غير موجود.")
+        try:
+            if contact_id is None:
+                cur = conn.execute("""INSERT INTO guardian_contacts
+                    (student_key,guardian_name,relationship,phone,email,notes,created_at,updated_at)
+                    VALUES(?,?,?,?,?,?,?,?)""",
+                    (key,name,relation,phone,email,notes,now_iso(),now_iso()))
+                saved_id = cur.lastrowid
+                action = "إضافة بيانات ولي أمر"
+            else:
+                saved_id = int(contact_id)
+                cur = conn.execute("""UPDATE guardian_contacts SET guardian_name=?,relationship=?,
+                    phone=?,email=?,notes=?,updated_at=? WHERE id=? AND student_key=? AND active=1""",
+                    (name,relation,phone,email,notes,now_iso(),saved_id,key))
+                if cur.rowcount != 1:
+                    raise ValueError("بيانات ولي الأمر المطلوب تعديلها غير موجودة.")
+                action = "تعديل بيانات ولي أمر"
+        except sqlite3.IntegrityError as exc:
+            raise ValueError("رقم الهاتف مسجل مسبقًا لهذا التلميذ.") from exc
+        conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+            (now_iso(),user["id"],action,"guardian_contact",str(saved_id),f"{key}؛ {name}؛ تم تحديث وسيلة الاتصال"))
+        row = conn.execute("SELECT * FROM guardian_contacts WHERE id=?", (saved_id,)).fetchone()
+    return dict(row)
+
+
+def deactivate_guardian_contact(contact_id: int, user_id) -> None:
+    """Deactivate a contact instead of deleting its audit-relevant history."""
+    user = require_user(user_id)
+    with db_connect() as conn:
+        row = conn.execute("SELECT student_key,guardian_name FROM guardian_contacts WHERE id=? AND active=1",
+                           (int(contact_id),)).fetchone()
+        if not row:
+            raise ValueError("بيانات ولي الأمر غير موجودة أو موقوفة.")
+        conn.execute("UPDATE guardian_contacts SET active=0,updated_at=? WHERE id=?",
+                     (now_iso(),int(contact_id)))
+        conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+            (now_iso(),user["id"],"إيقاف بيانات ولي أمر","guardian_contact",str(contact_id),
+             f"{row['student_key']}؛ {row['guardian_name']}"))
+
+
+def list_guardian_contact_logs(contact_id: int, user_id) -> list[dict]:
+    """Return the append-only communication history for a guardian contact."""
+    require_user(user_id)
+    with db_connect() as conn:
+        if not conn.execute("SELECT 1 FROM guardian_contacts WHERE id=?", (int(contact_id),)).fetchone():
+            raise ValueError("جهة الاتصال غير موجودة.")
+        rows = conn.execute("""SELECT l.*,u.display_name AS author
+            FROM guardian_contact_logs l LEFT JOIN users u ON u.id=l.user_id
+            WHERE l.contact_id=? ORDER BY l.happened_at DESC,l.id DESC""",
+            (int(contact_id),)).fetchall()
+    return [dict(row) for row in rows]
+
+
+def add_guardian_contact_log(contact_id: int, user_id, channel: str, summary: str,
+                             happened_at: str | None = None) -> dict:
+    """Append a dated call/meeting/message note to a guardian contact."""
+    user = require_user(user_id)
+    channel = str(channel or "").strip()
+    summary = str(summary or "").strip()
+    allowed = {"مكالمة هاتفية", "لقاء مباشر", "رسالة", "أخرى"}
+    if channel not in allowed:
+        raise ValueError("اختر طريقة تواصل صحيحة.")
+    if not summary or len(summary) > 1000:
+        raise ValueError("اكتب ملخص التواصل (بحد أقصى 1000 حرف).")
+    moment = str(happened_at or now_iso()).strip()
+    try:
+        datetime.fromisoformat(moment)
+    except (TypeError, ValueError):
+        raise ValueError("تاريخ التواصل غير صالح.")
+    with db_connect() as conn:
+        contact = conn.execute("SELECT id,student_key,guardian_name FROM guardian_contacts WHERE id=?",
+                               (int(contact_id),)).fetchone()
+        if not contact:
+            raise ValueError("جهة الاتصال غير موجودة.")
+        cur = conn.execute("""INSERT INTO guardian_contact_logs
+            (contact_id,happened_at,channel,summary,user_id,created_at)
+            VALUES(?,?,?,?,?,?)""",
+            (int(contact_id),moment,channel,summary,user["id"],now_iso()))
+        log_id = cur.lastrowid
+        conn.execute("""INSERT INTO audit_logs
+            (happened_at,user_id,action,target_type,target_id,description)
+            VALUES(?,?,?,?,?,?)""",
+            (now_iso(),user["id"],"إضافة سجل تواصل مع ولي أمر","guardian_contact_log",
+             str(log_id),f"{contact['student_key']}؛ {contact['guardian_name']}؛ {channel}"))
+        row = conn.execute("SELECT * FROM guardian_contact_logs WHERE id=?", (log_id,)).fetchone()
+    return dict(row)
+
+
 def compare_reporting_periods(start_a: str, end_a: str, start_b: str, end_b: str) -> dict:
     """Compare operational record counts and unique pupils across two inclusive date ranges."""
     def validate_range(start: str, end: str) -> tuple[str, str]:
@@ -1719,16 +1871,44 @@ def export_records_csv(path: str, user_id) -> int:
 
 
 def export_students_csv(path: str, user_id) -> int:
+    """Export the full student register as Excel XLSX or UTF-8 CSV."""
+    out = Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
     with db_connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         admin = _require_admin_locked(conn, user_id)
         rows = conn.execute("SELECT student_key,last_name,first_name,gender,year,branch,section,class_name,active FROM students ORDER BY class_name,last_name").fetchall()
-    with open(path, "w", encoding="utf-8-sig", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(["رقم التعريف", "اللقب", "الاسم", "الجنس", "السنة", "الشعبة", "القسم", "القسم الكامل", "الحالة"])
-        for r in rows:
-            w.writerow([csv_safe(x) for x in (r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], "نشط" if r[8] else "غير نشط")])
-    audit(admin["id"], "تصدير قائمة التلاميذ", "export", "", f"{len(rows)} تلميذًا")
+    headers = ["رقم التعريف", "اللقب", "الاسم", "الجنس", "السنة", "الشعبة", "القسم", "القسم الكامل", "الحالة"]
+    values = [[csv_safe(x) for x in (r[0],r[1],r[2],r[3],r[4],r[5],r[6],r[7],"نشط" if r[8] else "غير نشط")] for r in rows]
+    if out.suffix.lower() == ".xlsx":
+        from openpyxl import Workbook
+        from openpyxl.styles import Alignment, Font, PatternFill
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = "قائمة التلاميذ"
+        sheet.append(headers)
+        for item in values:
+            sheet.append(item)
+        for cell in sheet[1]:
+            cell.font = Font(name="Tahoma", bold=True, color="FFFFFF")
+            cell.fill = PatternFill("solid", fgColor="116B5B")
+            cell.alignment = Alignment(horizontal="right", vertical="center")
+        for column, width in zip("ABCDEFGHI", (20,20,20,12,14,18,18,28,14)):
+            sheet.column_dimensions[column].width = width
+        sheet.freeze_panes = "A2"
+        sheet.auto_filter.ref = sheet.dimensions
+        for row in sheet.iter_rows(min_row=2):
+            for cell in row:
+                cell.alignment = Alignment(horizontal="right", vertical="center")
+        workbook.save(out)
+    elif out.suffix.lower() == ".csv":
+        with out.open("w", encoding="utf-8-sig", newline="") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(headers)
+            writer.writerows(values)
+    else:
+        raise ValueError("اختر صيغة Excel XLSX أو CSV.")
+    audit(admin["id"], "تصدير قائمة التلاميذ", "export", "", f"{len(rows)} تلميذًا؛ {out.suffix.lower()}")
     return len(rows)
 
 

@@ -79,7 +79,7 @@ class Widget:
 
 def fake_ttk():
     m = types.ModuleType("tkinter.ttk")
-    for n in ("Style", "Frame", "Label", "Button", "Entry", "Combobox", "Treeview", "Scrollbar", "Checkbutton"):
+    for n in ("Style", "Frame", "Label", "LabelFrame", "Button", "Entry", "Combobox", "Treeview", "Scrollbar", "Checkbutton"):
         setattr(m, n, type(n, (Widget,), {}))
     return m
 
@@ -147,7 +147,7 @@ class TestGuiSmoke(unittest.TestCase):
         csv_path.write_text("رقم التعريف,اللقب,الاسم,الجنس,السنة,الشعبة,القسم\nU-1,تجريبي,أحمد,ذكر,أولى,علوم,1\nU-2,اختباري,سارة,أنثى,أولى,علوم,1\n", encoding="utf-8-sig")
         core.import_students(str(csv_path), self.admin)
         self.s1 = core.get_student("U-1")
-        CALLS.clear(); COMMANDS.clear()
+        CALLS.clear(); COMMANDS.clear(); Widget.registry.clear()
         sys.modules["tkinter"] = self.app._tk; sys.modules["tkinter.ttk"] = self.app._tk.ttk
 
     def make_app(self, uid):
@@ -174,6 +174,21 @@ class TestGuiSmoke(unittest.TestCase):
             with mock.patch.object(self.app, "ask_text", return_value="سبب تجريبي"), mock.patch.object(self.app, "ask_password", return_value="NewPassword456!"):
                 self.press_all(f"main uid={uid}")
             a.refresh_records(); a.check_inactivity()
+
+    def test_guardian_contact_manager_screen_opens_without_gui_errors(self):
+        app = self.make_app(self.admin)
+        before = len(COMMANDS)
+        app.manage_guardian_contacts(self.s1["student_key"])
+        self.assertGreater(len(COMMANDS), before, "يجب أن تُنشأ أزرار إدارة بيانات ولي الأمر")
+
+    def test_guardian_communication_history_screen_opens(self):
+        contact = core.save_guardian_contact(
+            self.s1["student_key"], self.admin, "ولي", "الأب", "0550666777")
+        core.add_guardian_contact_log(contact["id"], self.admin, "رسالة", "رسالة تجريبية")
+        app = self.make_app(self.admin)
+        before = len(COMMANDS)
+        app.manage_guardian_contact_log(contact["id"], self.s1["student_key"])
+        self.assertGreater(len(COMMANDS), before, "يجب أن تُنشأ أزرار سجل التواصل")
 
     def test_forms_create_each_record_kind_through_core(self):
         a = self.make_app(self.sup)
