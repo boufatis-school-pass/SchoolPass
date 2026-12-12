@@ -3172,6 +3172,48 @@ class SchoolPassApp:
         ttk.Button(bar,text='حفظ التعديلات',command=save,style='Accent.TButton').pack(side=RIGHT,padx=4)
         ttk.Button(bar,text='إلغاء',command=win.destroy).pack(side=RIGHT,padx=4)
 
+    def edit_student_guardian(self, student_key: str, parent=None, on_saved=None):
+        if self.current_user['role'] != 'admin':
+            messagebox.showwarning('صلاحيات محدودة', 'تعديل بيانات الأولياء متاح لمدير النظام فقط.', parent=parent or self.root)
+            return
+        current = core.get_student_guardian(student_key)
+        win = Toplevel(parent or self.root)
+        win.title('بيانات ولي التلميذ')
+        win.geometry('620x560')
+        win.minsize(500, 460)
+        win.transient(parent or self.root)
+        ttk.Label(win, text='بيانات الاتصال بولي التلميذ', style='Title.TLabel').pack(pady=(16, 4))
+        ttk.Label(win, text=f'رقم تعريف التلميذ: {student_key}').pack(pady=(0, 10))
+        form = ttk.Frame(win, padding=18)
+        form.pack(fill=BOTH, expand=True)
+        fields = [
+            ('guardian_name', 'اسم الولي'), ('relationship', 'صلة القرابة'),
+            ('phone', 'رقم الهاتف'), ('alternate_phone', 'هاتف بديل'),
+            ('address', 'العنوان'), ('notes', 'ملاحظات إدارية')
+        ]
+        variables = {}
+        for key, label in fields:
+            row = ttk.Frame(form)
+            row.pack(fill=X, pady=6)
+            ttk.Label(row, text=label, width=18, anchor=E).pack(side=RIGHT, padx=5)
+            variables[key] = StringVar(value=str(current.get(key, '') or ''))
+            ttk.Entry(row, textvariable=variables[key], justify='right').pack(side=RIGHT, fill=X, expand=True)
+        def save():
+            try:
+                core.save_student_guardian_as(self.current_user['id'], student_key,
+                                              {key: value.get() for key, value in variables.items()})
+            except USER_ERRORS as exc:
+                show_error(win, 'تعذر حفظ بيانات الولي', exc)
+                return
+            win.destroy()
+            if on_saved:
+                on_saved()
+            messagebox.showinfo('تم الحفظ', 'حُفظت بيانات الاتصال وسُجل التعديل في سجل التدقيق.', parent=parent or self.root)
+        bar = ttk.Frame(win)
+        bar.pack(fill=X, padx=18, pady=12)
+        ttk.Button(bar, text='حفظ البيانات', command=save, style='Accent.TButton').pack(side=RIGHT, padx=4)
+        ttk.Button(bar, text='إغلاق', command=win.destroy).pack(side=RIGHT, padx=4)
+
     def show_student_profile(self, student_id: int):
         with db_connect() as conn:
             student = conn.execute('SELECT * FROM students WHERE id=?', (student_id,)).fetchone()
@@ -3205,6 +3247,16 @@ class SchoolPassApp:
         win.transient(self.root)
         ttk.Label(win, text=student_name(student), style='Title.TLabel').pack(pady=(14, 3))
         ttk.Label(win, text=f"رقم التعريف: {student['student_key']}   |   القسم: {student['class_name']}   |   الحالة: {'نشط' if student['active'] else 'غير نشط'}").pack(pady=(0, 8))
+        guardian = core.get_student_guardian(student['student_key'])
+        guardian_bar = ttk.Frame(win, style='Surface.TFrame', padding=(12, 8))
+        guardian_bar.pack(fill=X, padx=12, pady=(0, 5))
+        guardian_summary = (f"ولي الأمر: {guardian.get('guardian_name') or 'غير مسجل'}"
+            f"  |  الهاتف: {guardian.get('phone') or 'غير مسجل'}"
+            f"  |  هاتف بديل: {guardian.get('alternate_phone') or '—'}")
+        ttk.Label(guardian_bar, text=guardian_summary, style='CardTitle.TLabel').pack(side=RIGHT, fill=X, expand=True)
+        ttk.Button(guardian_bar, text='إدارة بيانات الولي',
+            command=lambda: self.edit_student_guardian(student['student_key'], win),
+            style='Accent.TButton').pack(side=LEFT, padx=4)
         cards = ttk.Frame(win); cards.pack(fill=X, padx=12, pady=6)
         metrics = [('عدد العمليات', len(records)), ('مرات التأخر', late_count), ('العودة بعد الغياب', return_after_absence),
                    ('دخول خاص (طرد / إدارة)', special_entry_count), ('أيام الغياب المدخلة', total_absence_days),

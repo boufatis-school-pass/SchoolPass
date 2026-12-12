@@ -97,6 +97,47 @@ class TestProfessionalFeatures(unittest.TestCase):
         with self.assertRaises(ValueError):
             core.create_a4_two_record_sheet([self.r1['id'], self.r1['id']])
 
+    def test_guardian_schema_migration_keeps_existing_records(self):
+        before = core.query_records(self.supervisor)
+        core.init_db()
+        with core.db_connect() as conn:
+            table = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='student_guardians'").fetchone()
+            self.assertIsNotNone(table)
+            self.assertEqual(conn.execute('SELECT COUNT(*) FROM students').fetchone()[0], 2)
+            self.assertEqual(conn.execute('SELECT COUNT(*) FROM records').fetchone()[0], len(before))
+        self.assertEqual(core.setting('schema_version'), '9')
+
+    def test_guardian_contacts_are_admin_only_validated_and_audited(self):
+        saved = core.save_student_guardian_as(self.admin, self.s1['student_key'], {
+            'guardian_name': 'ولي تجريبي', 'relationship': 'الأب',
+            'phone': '+213 555 12 34 56', 'alternate_phone': '٠٦٦١٢٣٤٥٦٧',
+            'address': 'بوفاطيس', 'notes': 'اتصال بعد الظهر'
+        })
+        self.assertEqual(saved['guardian_name'], 'ولي تجريبي')
+        self.assertEqual(saved['phone'], '+213555123456')
+        self.assertEqual(saved['alternate_phone'], '0661234567')
+        self.assertEqual(core.get_student_guardian(self.s1['student_key'])['address'], 'بوفاطيس')
+        with self.assertRaises(core.PermissionDenied):
+            core.save_student_guardian_as(self.supervisor, self.s1['student_key'], {'phone': '0550000000'})
+        with self.assertRaises(ValueError):
+            core.save_student_guardian_as(self.admin, self.s1['student_key'], {'phone': 'not-a-phone'})
+        with core.db_connect() as conn:
+            row = conn.execute("SELECT action,target_type,target_id FROM audit_logs WHERE target_type='student_guardian' ORDER BY id DESC LIMIT 1").fetchone()
+        self.assertEqual(row['action'], 'تحديث بيانات ولي تلميذ')
+        self.assertEqual(row['target_id'], self.s1['student_key'])
+
+    def test_student_export_includes_guardian_contact_without_losing_existing_columns(self):
+        core.save_student_guardian_as(self.admin, self.s1['student_key'], {
+            'guardian_name': 'ولي أحمد', 'phone': '0551234567'
+        })
+        path = Path(tempfile.mkdtemp(dir=testenv.ROOT)) / 'students_with_guardians.csv'
+        self.assertEqual(core.export_students_csv(str(path), self.admin), 2)
+        with path.open(encoding='utf-8-sig', newline='') as stream:
+            rows = list(csv.reader(stream))
+        self.assertIn('هاتف الولي', rows[0])
+        self.assertEqual(rows[1][9], 'ولي أحمد')
+        self.assertEqual(rows[1][11], '0551234567')
+
     def test_open_exit_lookup_detects_unclosed_permit(self):
         with mock.patch.object(core, 'protect_sensitive_text', side_effect=lambda value: 'DPAPI1:' + value):
             permit = core.create_exit_permit(self.s1, self.supervisor, 'موعد طبي', 'ولي الأمر', 'الأب', '1234567890')
