@@ -3130,7 +3130,7 @@ class SchoolPassApp:
         self.refresh_dashboard()
 
     def export_students(self):
-        path = filedialog.asksaveasfilename(parent=self.root, title='تصدير قائمة التلاميذ', defaultextension='.csv', filetypes=[('CSV', '*.csv')])
+        path = filedialog.asksaveasfilename(parent=self.root, title='تصدير قائمة التلاميذ', defaultextension='.xlsx', filetypes=[('Excel Workbook', '*.xlsx'), ('CSV UTF-8', '*.csv')])
         if not path:
             return
         try:
