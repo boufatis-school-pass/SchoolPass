@@ -1318,7 +1318,7 @@ def save_guardian_contact(student_key: str, user_id, guardian_name: str, relatio
         except sqlite3.IntegrityError as exc:
             raise ValueError("رقم الهاتف مسجل مسبقًا لهذا التلميذ.") from exc
         conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
-            (now_iso(),user["id"],action,"guardian_contact",str(saved_id),f"{key}؛ {name}؛ {phone}"))
+            (now_iso(),user["id"],action,"guardian_contact",str(saved_id),f"{key}؛ {name}؛ تم تحديث وسيلة الاتصال"))
         row = conn.execute("SELECT * FROM guardian_contacts WHERE id=?", (saved_id,)).fetchone()
     return dict(row)
 
