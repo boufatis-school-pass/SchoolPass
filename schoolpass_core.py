@@ -212,10 +212,10 @@ CREATE TABLE IF NOT EXISTS guardian_contacts (
     active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    UNIQUE(student_key, phone),
     FOREIGN KEY(student_key) REFERENCES students(student_key)
 );
 CREATE INDEX IF NOT EXISTS idx_guardian_student ON guardian_contacts(student_key, active);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_guardian_active_phone ON guardian_contacts(student_key, phone) WHERE active=1;
 CREATE TABLE IF NOT EXISTS teachers (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     teacher_name TEXT NOT NULL COLLATE NOCASE,
