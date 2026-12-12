@@ -68,6 +68,7 @@ jobs:
           python -m pytest -q
           if ($LASTEXITCODE -ne 0) { throw "Regression tests failed" }
 
+  # Development preview installer is built only for the explicit preview marker.
   build-windows:
     name: Build Windows installer on demand
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish-4.14.0]')) || (github.event_name == 'push' && github.ref == 'refs/heads/release/4.14.0-development' && contains(github.event.head_commit.message, '[build-4.14.0-preview]'))
