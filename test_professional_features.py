@@ -54,6 +54,15 @@ class TestProfessionalFeatures(unittest.TestCase):
             self.assertEqual(conn.execute(
                 "SELECT active FROM guardian_contacts WHERE id=?", (created["id"],)).fetchone()[0], 0)
 
+    def test_student_register_exports_to_xlsx_and_can_be_reimported(self):
+        path = Path(tempfile.mkdtemp(dir=testenv.ROOT)) / "student-register.xlsx"
+        count = core.export_students_csv(str(path), self.admin)
+        self.assertEqual(count, 2)
+        self.assertTrue(path.exists())
+        imported = core.read_students_file(str(path))
+        self.assertEqual(len(imported), 2)
+        self.assertEqual({row["raw_key"] for row in imported}, {"P-001", "P-002"})
+
     def test_guardian_contacts_reject_cross_student_updates(self):
         created = core.save_guardian_contact(
             self.s1["student_key"], self.admin, "ولي", "الأب", "0550111222")
