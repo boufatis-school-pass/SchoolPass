@@ -8,11 +8,15 @@ from tkinter import ttk
 import app
 
 
-def test_arabic_display_shapes_once_and_preserves_latin_text():
+def test_arabic_display_uses_platform_renderer_without_double_shaping():
     logical = "رخصة الدخول رقم 123"
     visual = app.rtl_display(logical)
-    assert visual != logical
-    assert app.rtl_display(visual) == visual
+    if app.os.name == "nt":
+        # Native Windows controls shape Arabic; keep logical Unicode unchanged.
+        assert visual == logical
+    else:
+        assert visual != logical
+        assert app.rtl_display(visual) == visual
     assert app.rtl_display("SchoolPass 123") == "SchoolPass 123"
 
 
