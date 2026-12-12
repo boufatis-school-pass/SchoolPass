@@ -106,3 +106,9 @@ def test_launcher_tile_labels_are_arabic_and_mixed_text_is_preserved():
         assert any(chr(0x0600) <= char <= chr(0x06ff) for char in label)
     version_file = Path(__file__).with_name("VERSION.txt").read_text(encoding="utf-8").strip()
     assert app.core.APP_VERSION == version_file
+
+def test_audit_search_matches_arabic_text_and_normalises_arabic_digits():
+    assert app._audit_row_matches(("2026-12-11", "مدير", "إنشاء نسخة احتياطية"), "نسخة احتياطية")
+    assert app._audit_row_matches(("رقم 123", "تحديث"), "١٢٣")
+    assert not app._audit_row_matches(("إلغاء رخصة", "مشرف"), "استعادة")
+    assert app._audit_row_matches(("أي سجل",), "")
