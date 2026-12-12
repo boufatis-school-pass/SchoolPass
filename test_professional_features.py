@@ -2,6 +2,7 @@
 """Regression tests for 2.2 Professional dashboard, filters, exports and student history queries."""
 from __future__ import annotations
 import csv
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -65,10 +66,10 @@ class TestProfessionalFeatures(unittest.TestCase):
         self.assertEqual(history[0]["author"], "مشرف أول")
         with self.assertRaises(ValueError):
             core.add_guardian_contact_log(contact["id"], self.admin, "زيارة", "طريقة غير معتمدة")
-        with self.assertRaises(Exception):
+        with self.assertRaises(sqlite3.IntegrityError):
             with core.db_connect() as conn:
                 conn.execute("UPDATE guardian_contact_logs SET summary='تغيير' WHERE id=?", (entry["id"],))
-        with self.assertRaises(Exception):
+        with self.assertRaises(sqlite3.IntegrityError):
             with core.db_connect() as conn:
                 conn.execute("DELETE FROM guardian_contact_logs WHERE id=?", (entry["id"],))
         with core.db_connect() as conn:
