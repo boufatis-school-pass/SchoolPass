@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - release/4.14.0-development
     paths:
       - 'app.py'
       - 'schoolpass_core.py'
@@ -96,7 +97,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v7
         with:
-          name: SchoolPass-4.13.0-Windows-x64
+          name: SchoolPass-4.14.0-Windows-x64
           path: |
             dist/SchoolPass_Setup.exe
             dist/SchoolPass_Setup.exe.sha256
