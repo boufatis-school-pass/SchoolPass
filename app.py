@@ -3172,6 +3172,79 @@ class SchoolPassApp:
         ttk.Button(bar,text='حفظ التعديلات',command=save,style='Accent.TButton').pack(side=RIGHT,padx=4)
         ttk.Button(bar,text='إلغاء',command=win.destroy).pack(side=RIGHT,padx=4)
 
+    def manage_guardian_contacts(self, student_key: str):
+        """Manage the verified contact details linked to the selected pupil."""
+        win = Toplevel(self.root)
+        configure_window(win, 'إدارة بيانات أولياء الأمور', '900x610')
+        win.transient(self.root)
+        add_dialog_header(win, 'بيانات أولياء الأمور',
+                          f'التلميذ: {student_key} — تُحفظ البيانات محليًا وتُسجل كل التعديلات في سجل العمليات')
+        body = ttk.Frame(win, style='DialogBody.TFrame')
+        body.pack(fill=BOTH, expand=True, padx=16, pady=12)
+        cols = ('name','relationship','phone','email','notes')
+        tree = ttk.Treeview(body, columns=cols, show='headings', height=9)
+        for col,title,width in [('name','اسم الولي',180),('relationship','صلة القرابة',110),
+                                ('phone','رقم الهاتف',140),('email','البريد الإلكتروني',180),('notes','ملاحظات',190)]:
+            tree.heading(col,text=title); tree.column(col,width=width,anchor=E)
+        tree.pack(fill=BOTH,expand=True,pady=(0,10))
+        form = ttk.LabelFrame(body,text='إضافة / تعديل بيانات ولي',padding=10)
+        form.pack(fill=X)
+        fields = [('name','الاسم الكامل'),('relationship','صلة القرابة'),('phone','رقم الهاتف'),
+                  ('email','البريد الإلكتروني'),('notes','ملاحظات')]
+        variables = {key:StringVar() for key,_ in fields}
+        for index,(key,label) in enumerate(fields):
+            row = ttk.Frame(form); row.grid(row=index//2,column=index%2,sticky='ew',padx=6,pady=4)
+            ttk.Label(row,text=label,width=17,anchor=E).pack(side=RIGHT)
+            ttk.Entry(row,textvariable=variables[key],justify='right').pack(side=RIGHT,fill=X,expand=True)
+        form.columnconfigure(0,weight=1); form.columnconfigure(1,weight=1)
+        selected_id = {'value':None}
+        def clear():
+            selected_id['value']=None
+            for value in variables.values(): value.set('')
+            tree.selection_remove(tree.selection())
+        def refresh():
+            tree.delete(*tree.get_children())
+            try:
+                rows=core.list_guardian_contacts(student_key,self.current_user['id'])
+            except USER_ERRORS as exc:
+                show_error(win,'تعذر تحميل البيانات',exc);return
+            for row in rows:
+                tree.insert('',END,iid=str(row['id']),values=(row['guardian_name'],row['relationship'],
+                    row['phone'],row['email'] or '—',row['notes'] or '—'))
+        def load_selected(_event=None):
+            chosen=tree.selection()
+            if not chosen:return
+            selected_id['value']=int(chosen[0])
+            values=tree.item(chosen[0],'values')
+            for key,value in zip(('name','relationship','phone','email','notes'),values):
+                variables[key].set('' if value=='—' else value)
+        def save():
+            try:
+                core.save_guardian_contact(student_key,self.current_user['id'],
+                    variables['name'].get(),variables['relationship'].get(),variables['phone'].get(),
+                    variables['email'].get(),variables['notes'].get(),selected_id['value'])
+            except USER_ERRORS as exc:
+                show_error(win,'تعذر حفظ بيانات ولي الأمر',exc);return
+            clear();refresh()
+            messagebox.showinfo('تم الحفظ','حُفظت بيانات ولي الأمر وسُجلت العملية.',parent=win)
+        def deactivate():
+            chosen=tree.selection()
+            if not chosen:
+                messagebox.showinfo('اختيار','حدد ولي الأمر أولًا.',parent=win);return
+            if not messagebox.askyesno('تأكيد الإيقاف','سيتم إخفاء جهة الاتصال من القائمة مع الاحتفاظ بسجلها. متابعة؟',parent=win):
+                return
+            try: core.deactivate_guardian_contact(int(chosen[0]),self.current_user['id'])
+            except USER_ERRORS as exc:
+                show_error(win,'تعذر إيقاف البيانات',exc);return
+            clear();refresh()
+        tree.bind('<<TreeviewSelect>>',load_selected)
+        actions=ttk.Frame(body);actions.pack(fill=X,pady=(10,0))
+        ttk.Button(actions,text='حفظ البيانات',command=save,style='Accent.TButton').pack(side=RIGHT,padx=4)
+        ttk.Button(actions,text='جهة اتصال جديدة',command=clear).pack(side=RIGHT,padx=4)
+        ttk.Button(actions,text='إيقاف جهة الاتصال المحددة',command=deactivate).pack(side=RIGHT,padx=4)
+        ttk.Button(actions,text='إغلاق',command=win.destroy).pack(side=LEFT,padx=4)
+        refresh()
+
     def show_student_profile(self, student_id: int):
         with db_connect() as conn:
             student = conn.execute('SELECT * FROM students WHERE id=?', (student_id,)).fetchone()
@@ -3241,6 +3314,7 @@ class SchoolPassApp:
         profile_note = ttk.Label(win, text='مدة الغياب التراكمية محسوبة من فترات العودة بعد الغياب التي أدخلها المشرف يدويًا، وليست سجل غياب يوميًا تلقائيًا.', wraplength=1000)
         profile_note.pack(side='bottom', pady=(4, 9), before=history_wrap)   # bottom bars precede the expanding table
         bar = ttk.Frame(win); bar.pack(side='bottom', fill=X, padx=12, pady=(0, 12), before=profile_note)
+        ttk.Button(bar, text='إدارة أولياء الأمور', command=lambda: self.manage_guardian_contacts(student['student_key'])).pack(side=RIGHT, padx=4)
         ttk.Button(bar, text='عرض تفاصيل العملية المحددة', command=lambda: self.show_record(int(tree.selection()[0])) if tree.selection() else messagebox.showinfo('اختيار', 'حدد عملية أولًا.', parent=win), style='Accent.TButton').pack(side=RIGHT, padx=4)
         ttk.Button(bar, text='إغلاق', command=win.destroy).pack(side=RIGHT, padx=4)
 
