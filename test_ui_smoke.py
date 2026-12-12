@@ -147,7 +147,7 @@ class TestGuiSmoke(unittest.TestCase):
         csv_path.write_text("رقم التعريف,اللقب,الاسم,الجنس,السنة,الشعبة,القسم\nU-1,تجريبي,أحمد,ذكر,أولى,علوم,1\nU-2,اختباري,سارة,أنثى,أولى,علوم,1\n", encoding="utf-8-sig")
         core.import_students(str(csv_path), self.admin)
         self.s1 = core.get_student("U-1")
-        CALLS.clear(); COMMANDS.clear()
+        CALLS.clear(); COMMANDS.clear(); Widget.registry.clear()
         sys.modules["tkinter"] = self.app._tk; sys.modules["tkinter.ttk"] = self.app._tk.ttk
 
     def make_app(self, uid):
@@ -179,9 +179,9 @@ class TestGuiSmoke(unittest.TestCase):
         app = self.make_app(self.admin)
         app.manage_guardian_contacts(self.s1["student_key"])
         self.assertTrue(any(
-            getattr(widget, "kw", {}).get("text") == "إدارة أولياء الأمور"
+            getattr(widget, "kw", {}).get("text") == "حفظ البيانات"
             for widget in Widget.registry
-        ) or Widget.registry)
+        ), "يجب أن تظهر أدوات حفظ بيانات ولي الأمر")
 
     def test_forms_create_each_record_kind_through_core(self):
         a = self.make_app(self.sup)
