@@ -173,7 +173,7 @@ def db_connect() -> sqlite3.Connection:
     return conn
 
 
-SCHEMA_VERSION = "8"
+SCHEMA_VERSION = "9"
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -201,6 +201,21 @@ CREATE TABLE IF NOT EXISTS students (
     active INTEGER NOT NULL DEFAULT 1,
     imported_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS guardian_contacts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    student_key TEXT NOT NULL,
+    guardian_name TEXT NOT NULL,
+    relationship TEXT NOT NULL DEFAULT '',
+    phone TEXT NOT NULL,
+    email TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(student_key, phone),
+    FOREIGN KEY(student_key) REFERENCES students(student_key)
+);
+CREATE INDEX IF NOT EXISTS idx_guardian_student ON guardian_contacts(student_key, active);
 CREATE TABLE IF NOT EXISTS teachers (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     teacher_name TEXT NOT NULL COLLATE NOCASE,
@@ -1249,6 +1264,79 @@ def update_student_as(actor, student_id: int, fields: dict) -> sqlite3.Row:
                      (now_iso(), admin['id'], "تعديل بيانات تلميذ", "student", str(student_id),
                       f"{old['student_key']}: {student_name(old)} → {clean['first_name']} {clean['last_name']}؛ القسم: {clean['class_name']}"))
         return conn.execute("SELECT * FROM students WHERE id=?", (int(student_id),)).fetchone()
+
+def list_guardian_contacts(student_key: str, user_id) -> list[dict]:
+    """List active guardian contacts for one existing pupil."""
+    require_user(user_id)
+    key = str(student_key or "").strip()
+    if not key:
+        raise ValueError("رقم تعريف التلميذ غير صالح.")
+    with db_connect() as conn:
+        if not conn.execute("SELECT 1 FROM students WHERE student_key=?", (key,)).fetchone():
+            raise ValueError("التلميذ غير موجود.")
+        rows = conn.execute(
+            "SELECT * FROM guardian_contacts WHERE student_key=? AND active=1 ORDER BY id",
+            (key,)).fetchall()
+    return [dict(row) for row in rows]
+
+
+def save_guardian_contact(student_key: str, user_id, guardian_name: str, relationship: str,
+                          phone: str, email: str = "", notes: str = "", contact_id: int | None = None) -> dict:
+    """Create or update a guardian contact without changing the student's permanent key."""
+    user = require_user(user_id)
+    key = str(student_key or "").strip()
+    name, relation = str(guardian_name or "").strip(), str(relationship or "").strip()
+    phone = normalize_digits(str(phone or "")).strip()
+    email, notes = str(email or "").strip(), str(notes or "").strip()
+    if not key or not name or not relation or not phone:
+        raise ValueError("رقم التلميذ واسم الولي وصلة القرابة ورقم الهاتف حقول إلزامية.")
+    if len(name) > 100 or len(relation) > 60 or len(phone) > 30 or len(email) > 120 or len(notes) > 500:
+        raise ValueError("تجاوز أحد الحقول الحد المسموح به.")
+    if not re.fullmatch(r"[+0-9() .-]{6,30}", phone):
+        raise ValueError("رقم الهاتف غير صالح.")
+    if email and (len(email) > 120 or not re.fullmatch(r"[^@\\s]+@[^@\\s]+\\.[^@\\s]+", email)):
+        raise ValueError("البريد الإلكتروني غير صالح.")
+    with db_connect() as conn:
+        if not conn.execute("SELECT 1 FROM students WHERE student_key=?", (key,)).fetchone():
+            raise ValueError("التلميذ غير موجود.")
+        try:
+            if contact_id is None:
+                cur = conn.execute("""INSERT INTO guardian_contacts
+                    (student_key,guardian_name,relationship,phone,email,notes,created_at,updated_at)
+                    VALUES(?,?,?,?,?,?,?,?)""",
+                    (key,name,relation,phone,email,notes,now_iso(),now_iso()))
+                saved_id = cur.lastrowid
+                action = "إضافة بيانات ولي أمر"
+            else:
+                saved_id = int(contact_id)
+                cur = conn.execute("""UPDATE guardian_contacts SET guardian_name=?,relationship=?,
+                    phone=?,email=?,notes=?,updated_at=? WHERE id=? AND student_key=? AND active=1""",
+                    (name,relation,phone,email,notes,now_iso(),saved_id,key))
+                if cur.rowcount != 1:
+                    raise ValueError("بيانات ولي الأمر المطلوب تعديلها غير موجودة.")
+                action = "تعديل بيانات ولي أمر"
+        except sqlite3.IntegrityError as exc:
+            raise ValueError("رقم الهاتف مسجل مسبقًا لهذا التلميذ.") from exc
+        conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+            (now_iso(),user["id"],action,"guardian_contact",str(saved_id),f"{key}؛ {name}؛ {phone}"))
+        row = conn.execute("SELECT * FROM guardian_contacts WHERE id=?", (saved_id,)).fetchone()
+    return dict(row)
+
+
+def deactivate_guardian_contact(contact_id: int, user_id) -> None:
+    """Deactivate a contact instead of deleting its audit-relevant history."""
+    user = require_user(user_id)
+    with db_connect() as conn:
+        row = conn.execute("SELECT student_key,guardian_name FROM guardian_contacts WHERE id=? AND active=1",
+                           (int(contact_id),)).fetchone()
+        if not row:
+            raise ValueError("بيانات ولي الأمر غير موجودة أو موقوفة.")
+        conn.execute("UPDATE guardian_contacts SET active=0,updated_at=? WHERE id=?",
+                     (now_iso(),int(contact_id)))
+        conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+            (now_iso(),user["id"],"إيقاف بيانات ولي أمر","guardian_contact",str(contact_id),
+             f"{row['student_key']}؛ {row['guardian_name']}"))
+
 
 def compare_reporting_periods(start_a: str, end_a: str, start_b: str, end_b: str) -> dict:
     """Compare operational record counts and unique pupils across two inclusive date ranges."""
