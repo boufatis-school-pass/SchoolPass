@@ -415,7 +415,10 @@ def make_style(root: Tk, primary: str | None = None, secondary: str | None = Non
     style.configure('Good.TLabel', background=palette['good_bg'], foreground=palette['good_fg'], padding=(9, 6), font=(UI_FONT_FAMILY, 9, 'bold'))
 
 
-RTL_SHAPING_ENABLED = True
+# Windows native text controls perform Arabic shaping themselves.
+# Pre-shaping/reordering text with python-bidi causes a second pass and
+# scrambles Arabic labels and native message boxes.
+RTL_SHAPING_ENABLED = os.name != 'nt'
 
 def _audit_row_matches(values, query: str) -> bool:
     """Match an audit row against Arabic/Latin text and normalise Arabic-Indic digits."""
@@ -4048,7 +4051,7 @@ class SchoolPassApp:
         auto_lock_enabled = BooleanVar(value=core.setting('auto_lock_enabled', '1') != '0')
         auto_lock_minutes = StringVar(value=core.setting('auto_lock_minutes', '10'))
         overdue_return_minutes = StringVar(value=core.setting('overdue_return_minutes', '30'))
-        rtl_enabled = BooleanVar(value=True)
+        rtl_enabled = BooleanVar(value=RTL_SHAPING_ENABLED)
         ttk.Label(form, text='اسم المؤسسة على الوصول والتصاريح:').pack(anchor=E)
         ttk.Entry(form, textvariable=name, justify='right').pack(fill=X, pady=6)
         ttk.Label(form, text='طريقة الطباعة: فتح ملف PDF للمعاينة قبل الطباعة (A6 و100%).', style='SubTitle.TLabel').pack(anchor=E, pady=(10, 0))
@@ -4122,7 +4125,7 @@ class SchoolPassApp:
                 show_error(win, 'تعذر الحفظ', exc)
                 return
             global RTL_SHAPING_ENABLED
-            RTL_SHAPING_ENABLED = True
+            RTL_SHAPING_ENABLED = os.name != 'nt'
             make_style(self.root, primary.get(), secondary.get())
             win.destroy()
             messagebox.showinfo('تم', 'حُفظت إعدادات المؤسسة وألوان الواجهة. طُبّقت الألوان فورًا.', parent=self.root)
@@ -4295,10 +4298,10 @@ def main():
         return
     startup_log('single-instance lock acquired')
     core.init_db()
-    core.set_setting('rtl_shaping', '1')
+    core.set_setting('rtl_shaping', '1' if os.name != 'nt' else '0')
     startup_log('database initialized')
     global RTL_SHAPING_ENABLED
-    RTL_SHAPING_ENABLED = True
+    RTL_SHAPING_ENABLED = os.name != 'nt'
     core.check_database_integrity()
     startup_log('database integrity checked')
     make_style(root)  # reload the administrator's saved palette before showing the login window
