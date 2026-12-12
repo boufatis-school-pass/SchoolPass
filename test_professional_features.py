@@ -63,6 +63,18 @@ class TestProfessionalFeatures(unittest.TestCase):
         self.assertEqual(len(imported), 2)
         self.assertEqual({row["raw_key"] for row in imported}, {"P-001", "P-002"})
 
+    def test_deactivated_guardian_phone_can_be_added_again(self):
+        first = core.save_guardian_contact(
+            self.s1["student_key"], self.admin, "ولي", "الأب", "0550444555")
+        with self.assertRaises(ValueError):
+            core.save_guardian_contact(
+                self.s1["student_key"], self.admin, "ولي آخر", "الأم", "0550444555")
+        core.deactivate_guardian_contact(first["id"], self.admin)
+        replacement = core.save_guardian_contact(
+            self.s1["student_key"], self.admin, "ولي جديد", "الأم", "0550444555")
+        self.assertNotEqual(first["id"], replacement["id"])
+        self.assertEqual(len(core.list_guardian_contacts(self.s1["student_key"], self.admin)), 1)
+
     def test_guardian_contacts_reject_cross_student_updates(self):
         created = core.save_guardian_contact(
             self.s1["student_key"], self.admin, "ولي", "الأب", "0550111222")
