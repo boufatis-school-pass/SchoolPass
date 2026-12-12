@@ -201,6 +201,19 @@ CREATE TABLE IF NOT EXISTS students (
     active INTEGER NOT NULL DEFAULT 1,
     imported_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS student_guardians (
+    student_key TEXT PRIMARY KEY,
+    guardian_name TEXT NOT NULL DEFAULT '',
+    relationship TEXT NOT NULL DEFAULT '',
+    phone TEXT NOT NULL DEFAULT '',
+    alternate_phone TEXT NOT NULL DEFAULT '',
+    address TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL,
+    updated_by INTEGER,
+    FOREIGN KEY(student_key) REFERENCES students(student_key),
+    FOREIGN KEY(updated_by) REFERENCES users(id)
+);
 CREATE TABLE IF NOT EXISTS teachers (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     teacher_name TEXT NOT NULL COLLATE NOCASE,
@@ -1142,6 +1155,49 @@ def get_student(key: str) -> sqlite3.Row | None:
         return conn.execute("SELECT * FROM students WHERE student_key=?", (key,)).fetchone()
 
 
+
+
+def get_student_guardian(student_key: str) -> dict:
+    """Return the saved guardian contact for a student without exposing unrelated records."""
+    with db_connect() as conn:
+        row = conn.execute("SELECT * FROM student_guardians WHERE student_key=?", (str(student_key),)).fetchone()
+        return dict(row) if row else {
+            "student_key": str(student_key), "guardian_name": "", "relationship": "",
+            "phone": "", "alternate_phone": "", "address": "", "notes": ""
+        }
+
+
+def save_student_guardian_as(actor, student_key: str, fields: dict) -> dict:
+    """Admin-only guardian contact maintenance with validation and append-only audit."""
+    allowed = ("guardian_name", "relationship", "phone", "alternate_phone", "address", "notes")
+    clean = {key: str((fields or {}).get(key, "") or "").strip() for key in allowed}
+    limits = {"guardian_name": 100, "relationship": 60, "phone": 30, "alternate_phone": 30, "address": 240, "notes": 500}
+    for key, value in clean.items():
+        if len(value) > limits[key]:
+            raise ValueError("تجاوز أحد حقول بيانات الولي الحد المسموح.")
+    for key in ("phone", "alternate_phone"):
+        digits = re.sub(r"[\\s()+.-]", "", normalize_digits(clean[key]))
+        if digits and not re.fullmatch(r"\\+?\\d{6,15}", digits):
+            raise ValueError("رقم هاتف الولي غير صحيح؛ أدخل من 6 إلى 15 رقمًا.")
+        clean[key] = digits
+    with db_connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        admin = _require_admin_locked(conn, actor)
+        student = conn.execute("SELECT student_key FROM students WHERE student_key=?", (str(student_key),)).fetchone()
+        if not student:
+            raise ValueError("التلميذ غير موجود.")
+        conn.execute("""INSERT INTO student_guardians(student_key,guardian_name,relationship,phone,alternate_phone,address,notes,updated_at,updated_by)
+            VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(student_key) DO UPDATE SET
+            guardian_name=excluded.guardian_name,relationship=excluded.relationship,phone=excluded.phone,
+            alternate_phone=excluded.alternate_phone,address=excluded.address,notes=excluded.notes,
+            updated_at=excluded.updated_at,updated_by=excluded.updated_by""",
+            (str(student_key), clean["guardian_name"], clean["relationship"], clean["phone"],
+             clean["alternate_phone"], clean["address"], clean["notes"], now_iso(), admin["id"]))
+        conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
+            (now_iso(), admin["id"], "تحديث بيانات ولي تلميذ", "student_guardian", str(student_key),
+             f"تم تحديث بيانات الاتصال لولي التلميذ {student_key}."))
+        return dict(conn.execute("SELECT * FROM student_guardians WHERE student_key=?", (str(student_key),)).fetchone())
+
 # ----------------------------------------------------------------------------- records
 _PREFIXES = {"late": "SP", "absence_return": "SP", "special_entry": "SP", "exit_permit": "SP", "exit_return": "SP"}
 
@@ -1722,12 +1778,16 @@ def export_students_csv(path: str, user_id) -> int:
     with db_connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         admin = _require_admin_locked(conn, user_id)
-        rows = conn.execute("SELECT student_key,last_name,first_name,gender,year,branch,section,class_name,active FROM students ORDER BY class_name,last_name").fetchall()
+        rows = conn.execute("""SELECT s.student_key,s.last_name,s.first_name,s.gender,s.year,s.branch,s.section,
+            s.class_name,s.active,g.guardian_name,g.relationship,g.phone,g.alternate_phone,g.address
+            FROM students s LEFT JOIN student_guardians g ON g.student_key=s.student_key
+            ORDER BY s.class_name,s.last_name""").fetchall()
     with open(path, "w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["رقم التعريف", "اللقب", "الاسم", "الجنس", "السنة", "الشعبة", "القسم", "القسم الكامل", "الحالة"])
+        w.writerow(["رقم التعريف", "اللقب", "الاسم", "الجنس", "السنة", "الشعبة", "القسم", "القسم الكامل", "الحالة",
+                    "اسم الولي", "صلة القرابة", "هاتف الولي", "هاتف بديل", "العنوان"])
         for r in rows:
-            w.writerow([csv_safe(x) for x in (r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], "نشط" if r[8] else "غير نشط")])
+            w.writerow([csv_safe(x) for x in (*r[:8], "نشط" if r[8] else "غير نشط", *r[9:])])
     audit(admin["id"], "تصدير قائمة التلاميذ", "export", "", f"{len(rows)} تلميذًا")
     return len(rows)
 
