@@ -1,0 +1,2 @@
+SchoolPass 4.14.0 production release authorization marker.
+Release contents: Windows installer and SHA256 checksum.
