@@ -1176,8 +1176,8 @@ def save_student_guardian_as(actor, student_key: str, fields: dict) -> dict:
         if len(value) > limits[key]:
             raise ValueError("تجاوز أحد حقول بيانات الولي الحد المسموح.")
     for key in ("phone", "alternate_phone"):
-        digits = re.sub(r"[\\s()+.-]", "", normalize_digits(clean[key]))
-        if digits and not re.fullmatch(r"\\+?\\d{6,15}", digits):
+        digits = re.sub(r"[\s()+.-]", "", normalize_digits(clean[key]))
+        if digits and not re.fullmatch(r"\+?\d{6,15}", digits):
             raise ValueError("رقم هاتف الولي غير صحيح؛ أدخل من 6 إلى 15 رقمًا.")
         clean[key] = digits
     with db_connect() as conn:
