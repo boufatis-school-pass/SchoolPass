@@ -1294,7 +1294,7 @@ def save_guardian_contact(student_key: str, user_id, guardian_name: str, relatio
         raise ValueError("تجاوز أحد الحقول الحد المسموح به.")
     if not re.fullmatch(r"[+0-9() .-]{6,30}", phone):
         raise ValueError("رقم الهاتف غير صالح.")
-    if email and (len(email) > 120 or not re.fullmatch(r"[^@\\s]+@[^@\\s]+\\.[^@\\s]+", email)):
+    if email and (len(email) > 120 or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email)):
         raise ValueError("البريد الإلكتروني غير صالح.")
     with db_connect() as conn:
         if not conn.execute("SELECT 1 FROM students WHERE student_key=?", (key,)).fetchone():
