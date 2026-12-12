@@ -415,7 +415,7 @@ def make_style(root: Tk, primary: str | None = None, secondary: str | None = Non
     style.configure('Good.TLabel', background=palette['good_bg'], foreground=palette['good_fg'], padding=(9, 6), font=(UI_FONT_FAMILY, 9, 'bold'))
 
 
- # Windows native text controls perform Arabic shaping themselves.
+# Windows native text controls perform Arabic shaping themselves.
 # Pre-shaping/reordering text with python-bidi causes a second pass and
 # scrambles Arabic labels and native message boxes.
 RTL_SHAPING_ENABLED = os.name != 'nt'
