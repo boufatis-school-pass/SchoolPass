@@ -183,6 +183,17 @@ class TestGuiSmoke(unittest.TestCase):
             for widget in Widget.registry
         ), "يجب أن تظهر أدوات حفظ بيانات ولي الأمر")
 
+    def test_guardian_communication_history_screen_opens(self):
+        contact = core.save_guardian_contact(
+            self.s1["student_key"], self.admin, "ولي", "الأب", "0550666777")
+        core.add_guardian_contact_log(contact["id"], self.admin, "رسالة", "رسالة تجريبية")
+        app = self.make_app(self.admin)
+        app.manage_guardian_contact_log(contact["id"], self.s1["student_key"])
+        self.assertTrue(any(
+            getattr(widget, "kw", {}).get("text") == "حفظ التواصل"
+            for widget in Widget.registry
+        ), "يجب أن تظهر واجهة إضافة سجل التواصل")
+
     def test_forms_create_each_record_kind_through_core(self):
         a = self.make_app(self.sup)
         for kind, vals in (("late", {"reason": "حافلة"}),
