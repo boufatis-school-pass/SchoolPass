@@ -54,6 +54,27 @@ class TestProfessionalFeatures(unittest.TestCase):
             self.assertEqual(conn.execute(
                 "SELECT active FROM guardian_contacts WHERE id=?", (created["id"],)).fetchone()[0], 0)
 
+    def test_guardian_communication_history_is_append_only_and_audited(self):
+        contact = core.save_guardian_contact(
+            self.s1["student_key"], self.admin, "ولي", "الأب", "0550999888")
+        entry = core.add_guardian_contact_log(
+            contact["id"], self.supervisor, "مكالمة هاتفية", "تم إبلاغ الولي بموعد الاجتماع")
+        history = core.list_guardian_contact_logs(contact["id"], self.admin)
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0]["channel"], "مكالمة هاتفية")
+        self.assertEqual(history[0]["author"], "مشرف أول")
+        with self.assertRaises(ValueError):
+            core.add_guardian_contact_log(contact["id"], self.admin, "زيارة", "طريقة غير معتمدة")
+        with self.assertRaises(Exception):
+            with core.db_connect() as conn:
+                conn.execute("UPDATE guardian_contact_logs SET summary='تغيير' WHERE id=?", (entry["id"],))
+        with self.assertRaises(Exception):
+            with core.db_connect() as conn:
+                conn.execute("DELETE FROM guardian_contact_logs WHERE id=?", (entry["id"],))
+        with core.db_connect() as conn:
+            self.assertEqual(conn.execute(
+                "SELECT COUNT(*) FROM audit_logs WHERE target_type='guardian_contact_log'").fetchone()[0], 1)
+
     def test_student_register_exports_to_xlsx_and_can_be_reimported(self):
         path = Path(tempfile.mkdtemp(dir=testenv.ROOT)) / "student-register.xlsx"
         count = core.export_students_csv(str(path), self.admin)
