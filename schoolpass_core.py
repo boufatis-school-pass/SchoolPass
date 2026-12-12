@@ -173,7 +173,7 @@ def db_connect() -> sqlite3.Connection:
     return conn
 
 
-SCHEMA_VERSION = "9"
+SCHEMA_VERSION = "10"
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -216,6 +216,22 @@ CREATE TABLE IF NOT EXISTS guardian_contacts (
 );
 CREATE INDEX IF NOT EXISTS idx_guardian_student ON guardian_contacts(student_key, active);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_guardian_active_phone ON guardian_contacts(student_key, phone) WHERE active=1;
+CREATE TABLE IF NOT EXISTS guardian_contact_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    contact_id INTEGER NOT NULL,
+    happened_at TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    user_id INTEGER,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(contact_id) REFERENCES guardian_contacts(id),
+    FOREIGN KEY(user_id) REFERENCES users(id)
+);
+CREATE INDEX IF NOT EXISTS idx_guardian_logs_contact ON guardian_contact_logs(contact_id, happened_at DESC);
+CREATE TRIGGER IF NOT EXISTS trg_guardian_logs_no_delete BEFORE DELETE ON guardian_contact_logs
+BEGIN SELECT RAISE(ABORT, 'guardian contact history cannot be deleted'); END;
+CREATE TRIGGER IF NOT EXISTS trg_guardian_logs_no_update BEFORE UPDATE ON guardian_contact_logs
+BEGIN SELECT RAISE(ABORT, 'guardian contact history is immutable'); END;
 CREATE TABLE IF NOT EXISTS teachers (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     teacher_name TEXT NOT NULL COLLATE NOCASE,
@@ -1336,6 +1352,54 @@ def deactivate_guardian_contact(contact_id: int, user_id) -> None:
         conn.execute("INSERT INTO audit_logs(happened_at,user_id,action,target_type,target_id,description) VALUES(?,?,?,?,?,?)",
             (now_iso(),user["id"],"إيقاف بيانات ولي أمر","guardian_contact",str(contact_id),
              f"{row['student_key']}؛ {row['guardian_name']}"))
+
+
+def list_guardian_contact_logs(contact_id: int, user_id) -> list[dict]:
+    """Return the append-only communication history for a guardian contact."""
+    require_user(user_id)
+    with db_connect() as conn:
+        if not conn.execute("SELECT 1 FROM guardian_contacts WHERE id=?", (int(contact_id),)).fetchone():
+            raise ValueError("جهة الاتصال غير موجودة.")
+        rows = conn.execute("""SELECT l.*,u.display_name AS author
+            FROM guardian_contact_logs l LEFT JOIN users u ON u.id=l.user_id
+            WHERE l.contact_id=? ORDER BY l.happened_at DESC,l.id DESC""",
+            (int(contact_id),)).fetchall()
+    return [dict(row) for row in rows]
+
+
+def add_guardian_contact_log(contact_id: int, user_id, channel: str, summary: str,
+                             happened_at: str | None = None) -> dict:
+    """Append a dated call/meeting/message note to a guardian contact."""
+    user = require_user(user_id)
+    channel = str(channel or "").strip()
+    summary = str(summary or "").strip()
+    allowed = {"مكالمة هاتفية", "لقاء مباشر", "رسالة", "أخرى"}
+    if channel not in allowed:
+        raise ValueError("اختر طريقة تواصل صحيحة.")
+    if not summary or len(summary) > 1000:
+        raise ValueError("اكتب ملخص التواصل (بحد أقصى 1000 حرف).")
+    moment = str(happened_at or now_iso()).strip()
+    try:
+        datetime.fromisoformat(moment)
+    except (TypeError, ValueError):
+        raise ValueError("تاريخ التواصل غير صالح.")
+    with db_connect() as conn:
+        contact = conn.execute("SELECT id,student_key,guardian_name FROM guardian_contacts WHERE id=?",
+                               (int(contact_id),)).fetchone()
+        if not contact:
+            raise ValueError("جهة الاتصال غير موجودة.")
+        cur = conn.execute("""INSERT INTO guardian_contact_logs
+            (contact_id,happened_at,channel,summary,user_id,created_at)
+            VALUES(?,?,?,?,?,?)""",
+            (int(contact_id),moment,channel,summary,user["id"],now_iso()))
+        log_id = cur.lastrowid
+        conn.execute("""INSERT INTO audit_logs
+            (happened_at,user_id,action,target_type,target_id,description)
+            VALUES(?,?,?,?,?,?)""",
+            (now_iso(),user["id"],"إضافة سجل تواصل مع ولي أمر","guardian_contact_log",
+             str(log_id),f"{contact['student_key']}؛ {contact['guardian_name']}؛ {channel}"))
+        row = conn.execute("SELECT * FROM guardian_contact_logs WHERE id=?", (log_id,)).fetchone()
+    return dict(row)
 
 
 def compare_reporting_periods(start_a: str, end_a: str, start_b: str, end_b: str) -> dict:
